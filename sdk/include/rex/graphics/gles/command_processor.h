@@ -6,6 +6,8 @@
 #include <rex/graphics/command_processor.h>
 #include <rex/graphics/pipeline/shader/spirv.h>
 
+#include "xenos_shader_pipeline.h"
+
 namespace rex::graphics::gles {
 
 class GlesIndexMemoryTracker;
@@ -32,7 +34,11 @@ class GlesCommandProcessor final : public CommandProcessor {
   // Xenos shader can require distinct SPIR-V modifications as SQ_PROGRAM_CNTL
   // changes its dynamically addressable register window.
   std::unordered_map<uint64_t, std::unique_ptr<SpirvShader>> shader_cache_;
-  std::unordered_map<const Shader*, std::unordered_map<uint64_t, uint32_t>> gl_shader_objects_;
+
+  GlesShaderProgramCache shader_program_cache_;
+  GlesXenosShaderPipeline shader_pipeline_;
+  GlesShaderLimits shader_limits_;
+  uint32_t max_storage_buffer_range_ = 128u * 1024u * 1024u;
 
   // CPU-backed guest index tracking and the real Xenos primitive normalizer.
   // This is not exposed to GLES shaders as a shared-memory SSBO.
