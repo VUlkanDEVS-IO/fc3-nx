@@ -223,6 +223,16 @@ Shader* GlesCommandProcessor::LoadShader(xenos::ShaderType shader_type, uint32_t
 
   const auto& program_control = register_file_->Get<reg::SQ_PROGRAM_CNTL>();
   SpirvShaderTranslator::Features features(false);
+  // GLES 3.2 supports GL_UNSIGNED_INT element indices. Do not make the Xenos
+  // translator synthesize vertex-index loads for a restriction that GLES does
+  // not have. Respect the actual SSBO block-size limit reported by the driver.
+  features.full_draw_index_uint32 = true;
+  GLint64 max_storage_block_size = 0;
+  glGetInteger64v(GL_MAX_SHADER_STORAGE_BLOCK_SIZE, &max_storage_block_size);
+  if (max_storage_block_size > 0) {
+    features.max_storage_buffer_range = static_cast<uint32_t>(
+        std::min<GLint64>(max_storage_block_size, UINT32_MAX));
+  }
   SpirvShaderTranslator translator(features, false, false, false);
   const uint32_t dynamic_register_count =
       shader->GetDynamicAddressableRegisterCount(

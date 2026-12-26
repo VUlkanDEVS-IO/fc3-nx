@@ -137,8 +137,6 @@ if(REXGLUE_USE_GLES)
     find_library(SPIRV_CROSS_C_LIBRARY NAMES spirv-cross-c REQUIRED)
     find_library(SPIRV_CROSS_GLSL_LIBRARY NAMES spirv-cross-glsl REQUIRED)
     find_library(SPIRV_CROSS_CORE_LIBRARY NAMES spirv-cross-core REQUIRED)
-    find_package(Vulkan REQUIRED)
-    find_package(glslang CONFIG REQUIRED)
     target_include_directories(rexgpu-xenos PRIVATE ${SPIRV_CROSS_INCLUDE_DIR})
     target_compile_definitions(rexgpu-xenos PRIVATE REX_HAS_GLES=1)
     target_link_libraries(rexgpu-xenos PRIVATE
@@ -148,7 +146,6 @@ if(REXGLUE_USE_GLES)
         ${SPIRV_CROSS_C_LIBRARY}
         ${SPIRV_CROSS_GLSL_LIBRARY}
         ${SPIRV_CROSS_CORE_LIBRARY}
-        Vulkan::Headers
         glslang::SPIRV
         glslang
         MachineIndependent
@@ -186,7 +183,6 @@ target_link_libraries(rexgpu-xenos PRIVATE
 
 if(REXGLUE_USE_VULKAN)
     target_link_libraries(rexgpu-xenos PRIVATE
-        Vulkan::Headers
         glslang::SPIRV
         GPUOpen::VulkanMemoryAllocator
         glslang

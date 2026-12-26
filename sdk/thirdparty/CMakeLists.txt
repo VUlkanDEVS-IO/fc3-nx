@@ -327,9 +327,9 @@ if(REXGLUE_USE_D3D12)
 endif()
 
 #=============================================================================
-# SPIR-V toolchain (only when Vulkan backend is enabled)
+# SPIR-V toolchain (required by Vulkan and GLES shader translation)
 #=============================================================================
-if(REXGLUE_USE_VULKAN)
+if(REXGLUE_USE_VULKAN OR REXGLUE_USE_GLES)
     # SPIRV-Headers
     set(SPIRV_HEADERS_ENABLE_TESTS OFF CACHE BOOL "" FORCE)
     set(SPIRV_HEADERS_ENABLE_INSTALL OFF CACHE BOOL "" FORCE)

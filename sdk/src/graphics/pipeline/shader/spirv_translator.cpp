@@ -23,6 +23,9 @@
 #include <rex/assert.h>
 #include <rex/graphics/pipeline/shader/spirv.h>
 #include <rex/graphics/pipeline/shader/spirv_translator.h>
+#if defined(REX_HAS_VULKAN)
+#include <rex/ui/vulkan/device.h>
+#endif
 #include <rex/math.h>
 #include <rex/string/buffer.h>
 
@@ -44,6 +47,7 @@ SpirvShaderTranslator::Features::Features(bool all)
       demote_to_helper_invocation(all),
       sample_rate_shading(all) {}
 
+#if defined(REX_HAS_VULKAN)
 SpirvShaderTranslator::Features::Features(const ui::vulkan::VulkanDevice* const vulkan_device)
     : max_storage_buffer_range(vulkan_device->properties().maxStorageBufferRange),
       full_draw_index_uint32(vulkan_device->properties().fullDrawIndexUint32),
@@ -71,6 +75,7 @@ SpirvShaderTranslator::Features::Features(const ui::vulkan::VulkanDevice* const 
     spirv_version = spv::Spv_1_0;
   }
 }
+#endif
 
 uint64_t SpirvShaderTranslator::GetDefaultVertexShaderModification(
     uint32_t dynamic_addressable_register_count,
