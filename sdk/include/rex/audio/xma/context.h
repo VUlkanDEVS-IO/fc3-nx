@@ -42,7 +42,7 @@ namespace rex::audio {
 namespace detail {
 // Shared XMA guest memory requires lock-free 32-bit acquire/release atomics.
 inline uint32_t XmaAtomicLoadAcquire(uint32_t& word) {
-  static_assert(alignof(uint32_t) >= 4, 'XMA guest words require 4-byte alignment');
+  static_assert(alignof(uint32_t) >= 4, "XMA guest words require 4-byte alignment");
 #if defined(__cpp_lib_atomic_ref) && __cpp_lib_atomic_ref >= 201806L
   static_assert(std::atomic_ref<uint32_t>::is_always_lock_free);
   static_assert(std::atomic_ref<uint32_t>::required_alignment <= alignof(uint32_t));
