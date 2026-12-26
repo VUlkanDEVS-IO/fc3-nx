@@ -452,15 +452,23 @@ bool GlesCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type, uint32_t in
     return false;
   }
 
+  const GlesProgramKey program_key{active_vertex_shader_->ucode_data_hash(), vertex_modification,
+                                   active_pixel_shader_->ucode_data_hash(), pixel_modification};
   GlesXenosProgram xenos_program;
-  std::string shader_diagnostic;
-  if (!shader_pipeline_.TranslateAnalyzedAndLink(
-          xenos_translator, *vertex_translation, *pixel_translation, shader_limits_,
-          shader_program_cache_, xenos_program, shader_diagnostic)) {
-    REXGPU_ERROR("GLES: Xenos vertex/pixel program translation or link failed: {}",
-                 shader_diagnostic);
-    clear_draw_cache();
-    return false;
+  auto cached_program = xenos_program_cache_.find(program_key);
+  if (cached_program != xenos_program_cache_.end()) {
+    xenos_program = cached_program->second;
+  } else {
+    std::string shader_diagnostic;
+    if (!shader_pipeline_.TranslateAnalyzedAndLink(
+            xenos_translator, *vertex_translation, *pixel_translation, shader_limits_,
+            shader_program_cache_, xenos_program, shader_diagnostic)) {
+      REXGPU_ERROR("GLES: Xenos vertex/pixel program translation or link failed: {}",
+                   shader_diagnostic);
+      clear_draw_cache();
+      return false;
+    }
+    xenos_program_cache_.emplace(program_key, xenos_program);
   }
   glUseProgram(xenos_program.handle);
 

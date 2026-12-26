@@ -37,6 +37,7 @@ class GlesCommandProcessor final : public CommandProcessor {
 
   GlesShaderProgramCache shader_program_cache_;
   GlesXenosShaderPipeline shader_pipeline_;
+  std::unordered_map<GlesProgramKey, GlesXenosProgram, GlesProgramKeyHash> xenos_program_cache_;
   GlesShaderLimits shader_limits_;
   uint32_t max_storage_buffer_range_ = 128u * 1024u * 1024u;
 
