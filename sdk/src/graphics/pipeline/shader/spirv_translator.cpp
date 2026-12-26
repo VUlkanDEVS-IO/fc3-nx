@@ -1687,10 +1687,10 @@ void SpirvShaderTranslator::StartVertexOrTessEvalShaderBeforeMain() {
     for (const auto& binding : current_shader().vertex_bindings()) {
       for (const auto& attribute : binding.attributes) {
         const auto& fetch = attribute.fetch_instr;
-        if (fetch.dword_index >= instruction_count ||
+        if (fetch.instruction_index >= instruction_count ||
             fetch.result.storage_target != InstructionStorageTarget::kRegister ||
             fetch.result.storage_index >= 64 ||
-            input_vertex_fetch_attributes_[fetch.dword_index] != spv::NoResult) {
+            input_vertex_fetch_attributes_[fetch.instruction_index] != spv::NoResult) {
           EmitTranslationError("invalid or duplicate Xenos vertex-fetch input metadata");
           continue;
         }
@@ -1699,7 +1699,7 @@ void SpirvShaderTranslator::StartVertexOrTessEvalShaderBeforeMain() {
             fmt::format("xe_in_vertex_fetch_{}", input_location).c_str());
         builder_->addDecoration(input, spv::DecorationLocation, int(input_location));
         main_interface_.push_back(input);
-        input_vertex_fetch_attributes_[fetch.dword_index] = input;
+        input_vertex_fetch_attributes_[fetch.instruction_index] = input;
         ++input_location;
       }
     }
