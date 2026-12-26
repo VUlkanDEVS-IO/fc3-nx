@@ -261,7 +261,7 @@ struct InstructionOperand {
 
 struct ParsedExecInstruction {
   // Index into the ucode dword source.
-  uint32_t dword_index = 0;
+  uint32_t instruction_index = 0;
 
   // Opcode for the instruction.
   ucode::ControlFlowOpcode opcode;
@@ -305,7 +305,7 @@ struct ParsedExecInstruction {
 
 struct ParsedLoopStartInstruction {
   // Index into the ucode dword source.
-  uint32_t dword_index = 0;
+  uint32_t instruction_index = 0;
 
   // Integer constant register that holds the loop parameters.
   // 0:7 - uint8 loop count, 8:15 - uint8 start aL, 16:23 - int8 aL step.
@@ -322,7 +322,7 @@ struct ParsedLoopStartInstruction {
 
 struct ParsedLoopEndInstruction {
   // Index into the ucode dword source.
-  uint32_t dword_index = 0;
+  uint32_t instruction_index = 0;
 
   // Break from the loop if the predicate matches the expected value.
   bool is_predicated_break = false;
@@ -342,7 +342,7 @@ struct ParsedLoopEndInstruction {
 
 struct ParsedCallInstruction {
   // Index into the ucode dword source.
-  uint32_t dword_index = 0;
+  uint32_t instruction_index = 0;
 
   // Target address.
   uint32_t target_address = 0;
@@ -368,7 +368,7 @@ struct ParsedCallInstruction {
 
 struct ParsedReturnInstruction {
   // Index into the ucode dword source.
-  uint32_t dword_index = 0;
+  uint32_t instruction_index = 0;
 
   // Disassembles the instruction into ucode assembly text.
   void Disassemble(string::StringBuffer* out) const;
@@ -376,7 +376,7 @@ struct ParsedReturnInstruction {
 
 struct ParsedJumpInstruction {
   // Index into the ucode dword source.
-  uint32_t dword_index = 0;
+  uint32_t instruction_index = 0;
 
   // Target address.
   uint32_t target_address = 0;
@@ -402,7 +402,7 @@ struct ParsedJumpInstruction {
 
 struct ParsedAllocInstruction {
   // Index into the ucode dword source.
-  uint32_t dword_index = 0;
+  uint32_t instruction_index = 0;
 
   // The type of resource being allocated.
   ucode::AllocType type = ucode::AllocType::kNone;
@@ -418,7 +418,7 @@ struct ParsedAllocInstruction {
 
 struct ParsedVertexFetchInstruction {
   // Dword address of the instruction in the guest microcode.
-  uint32_t dword_index = UINT32_MAX;
+  uint32_t instruction_index = UINT32_MAX;
   // Opcode for the instruction.
   ucode::FetchOpcode opcode;
   // Friendly name of the instruction.
@@ -1049,7 +1049,7 @@ class Shader {
                              uint32_t& unique_texture_bindings,
                              string::StringBuffer& ucode_disasm_buffer);
   void GatherVertexFetchInformation(const ucode::VertexFetchInstruction& op,
-                                    uint32_t dword_index,
+                                    uint32_t instruction_index,
                                     ucode::VertexFetchInstruction& previous_vfetch_full,
                                     string::StringBuffer& ucode_disasm_buffer);
   void GatherTextureFetchInformation(const ucode::TextureFetchInstruction& op,
