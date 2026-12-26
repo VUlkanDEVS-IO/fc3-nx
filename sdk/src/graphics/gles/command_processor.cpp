@@ -475,6 +475,14 @@ void GlesCommandProcessor::ShutdownContext() {
     index_memory_.reset();
   }
 
+  glUseProgram(0);
+  for (const auto& program_entry : gl_programs_) {
+    if (program_entry.second) {
+      glDeleteProgram(static_cast<GLuint>(program_entry.second));
+    }
+  }
+  gl_programs_.clear();
+
   for (const auto& shader_entry : gl_shader_objects_) {
     for (const auto& variant_entry : shader_entry.second) {
       if (variant_entry.second) {
