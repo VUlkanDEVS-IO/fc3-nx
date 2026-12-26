@@ -458,6 +458,26 @@ void Shader::GatherTextureFetchInformation(const TextureFetchInstruction& op,
                                            string::StringBuffer& ucode_disasm_buffer) {
   TextureBinding binding;
   ParseTextureFetchInstruction(op, binding.fetch_instr);
+  if (type() == xenos::ShaderType::kVertex) {
+    for (size_t i = 0; i < binding.fetch_instr.operand_count; ++i) {
+      const auto& operand = binding.fetch_instr.operands[i];
+      if (operand.storage_source != InstructionStorageSource::kRegister) {
+        continue;
+      }
+      if (operand.storage_addressing_mode != InstructionStorageAddressingMode::kAbsolute) {
+        vertex_fetch_attributes_candidate_ = false;
+        continue;
+      }
+      if (operand.storage_index == 0) {
+        for (size_t component = 0; component < operand.component_count; ++component) {
+          if (operand.GetComponent(component) == SwizzleSource::kX) {
+            vertex_fetch_attributes_candidate_ = false;
+            break;
+          }
+        }
+      }
+    }
+  }
   binding.fetch_instr.Disassemble(&ucode_disasm_buffer);
 
   GatherFetchResultInformation(binding.fetch_instr.result);
