@@ -378,19 +378,19 @@ void Shader::GatherExecInformation(const ParsedExecInstruction& instr,
       }
     } else {
       auto& op = *reinterpret_cast<const AluInstruction*>(op_ptr);
-      GatherAluInstructionInformation(op, instr.dword_index, ucode_disasm_buffer);
+      GatherAluInstructionInformation(op, instr.instruction_index, ucode_disasm_buffer);
     }
   }
 }
 
-void Shader::GatherVertexFetchInformation(const VertexFetchInstruction& op, uint32_t dword_index,
+void Shader::GatherVertexFetchInformation(const VertexFetchInstruction& op, uint32_t instruction_index,
                                           VertexFetchInstruction& previous_vfetch_full,
                                           string::StringBuffer& ucode_disasm_buffer) {
   ParsedVertexFetchInstruction fetch_instr;
   if (ParseVertexFetchInstruction(op, previous_vfetch_full, fetch_instr)) {
     previous_vfetch_full = op;
   }
-  fetch_instr.dword_index = dword_index;
+  fetch_instr.instruction_index = instruction_index;
   fetch_instr.Disassemble(&ucode_disasm_buffer);
 
   GatherFetchResultInformation(fetch_instr.result);
@@ -810,8 +810,8 @@ void ShaderTranslator::TranslateControlFlowInstruction(const ControlFlowInstruct
       const std::vector<Shader::ControlFlowMemExportInfo>& cf_memexport_info =
           current_shader().cf_memexport_info();
       ProcessAllocInstruction(
-          instr, instr.dword_index < cf_memexport_info.size()
-                     ? cf_memexport_info[instr.dword_index].eM_potentially_written_before
+          instr, instr.instruction_index < cf_memexport_info.size()
+                     ? cf_memexport_info[instr.instruction_index].eM_potentially_written_before
                      : 0);
     } break;
     case ControlFlowOpcode::kMarkVsFetchDone:
@@ -825,7 +825,7 @@ void ShaderTranslator::TranslateControlFlowInstruction(const ControlFlowInstruct
 
 void ParseControlFlowExec(const ControlFlowExecInstruction& cf, uint32_t cf_index,
                           ParsedExecInstruction& instr) {
-  instr.dword_index = cf_index;
+  instr.instruction_index = cf_index;
   instr.opcode = cf.opcode();
   instr.opcode_name = cf.opcode() == ControlFlowOpcode::kExecEnd ? "exece" : "exec";
   instr.instruction_address = cf.address();
@@ -839,7 +839,7 @@ void ParseControlFlowExec(const ControlFlowExecInstruction& cf, uint32_t cf_inde
 
 void ParseControlFlowCondExec(const ControlFlowCondExecInstruction& cf, uint32_t cf_index,
                               ParsedExecInstruction& instr) {
-  instr.dword_index = cf_index;
+  instr.instruction_index = cf_index;
   instr.opcode = cf.opcode();
   instr.opcode_name = "cexec";
   switch (cf.opcode()) {
@@ -870,7 +870,7 @@ void ParseControlFlowCondExec(const ControlFlowCondExecInstruction& cf, uint32_t
 
 void ParseControlFlowCondExecPred(const ControlFlowCondExecPredInstruction& cf, uint32_t cf_index,
                                   ParsedExecInstruction& instr) {
-  instr.dword_index = cf_index;
+  instr.instruction_index = cf_index;
   instr.opcode = cf.opcode();
   instr.opcode_name = cf.opcode() == ControlFlowOpcode::kCondExecPredEnd ? "exece" : "exec";
   instr.instruction_address = cf.address();
@@ -885,7 +885,7 @@ void ParseControlFlowCondExecPred(const ControlFlowCondExecPredInstruction& cf, 
 
 void ParseControlFlowLoopStart(const ControlFlowLoopStartInstruction& cf, uint32_t cf_index,
                                ParsedLoopStartInstruction& instr) {
-  instr.dword_index = cf_index;
+  instr.instruction_index = cf_index;
   instr.loop_constant_index = cf.loop_id();
   instr.is_repeat = cf.is_repeat();
   instr.loop_skip_address = cf.address();
@@ -893,7 +893,7 @@ void ParseControlFlowLoopStart(const ControlFlowLoopStartInstruction& cf, uint32
 
 void ParseControlFlowLoopEnd(const ControlFlowLoopEndInstruction& cf, uint32_t cf_index,
                              ParsedLoopEndInstruction& instr) {
-  instr.dword_index = cf_index;
+  instr.instruction_index = cf_index;
   instr.is_predicated_break = cf.is_predicated_break();
   instr.predicate_condition = cf.condition();
   instr.loop_constant_index = cf.loop_id();
@@ -902,7 +902,7 @@ void ParseControlFlowLoopEnd(const ControlFlowLoopEndInstruction& cf, uint32_t c
 
 void ParseControlFlowCondCall(const ControlFlowCondCallInstruction& cf, uint32_t cf_index,
                               ParsedCallInstruction& instr) {
-  instr.dword_index = cf_index;
+  instr.instruction_index = cf_index;
   instr.target_address = cf.address();
   if (cf.is_unconditional()) {
     instr.type = ParsedCallInstruction::Type::kUnconditional;
@@ -918,12 +918,12 @@ void ParseControlFlowCondCall(const ControlFlowCondCallInstruction& cf, uint32_t
 
 void ParseControlFlowReturn(const ControlFlowReturnInstruction& cf, uint32_t cf_index,
                             ParsedReturnInstruction& instr) {
-  instr.dword_index = cf_index;
+  instr.instruction_index = cf_index;
 }
 
 void ParseControlFlowCondJmp(const ControlFlowCondJmpInstruction& cf, uint32_t cf_index,
                              ParsedJumpInstruction& instr) {
-  instr.dword_index = cf_index;
+  instr.instruction_index = cf_index;
   instr.target_address = cf.address();
   if (cf.is_unconditional()) {
     instr.type = ParsedJumpInstruction::Type::kUnconditional;
@@ -939,7 +939,7 @@ void ParseControlFlowCondJmp(const ControlFlowCondJmpInstruction& cf, uint32_t c
 
 void ParseControlFlowAlloc(const ControlFlowAllocInstruction& cf, uint32_t cf_index,
                            bool is_vertex_shader, ParsedAllocInstruction& instr) {
-  instr.dword_index = cf_index;
+  instr.instruction_index = cf_index;
   instr.type = cf.alloc_type();
   instr.count = cf.size();
   instr.is_vertex_shader = is_vertex_shader;
@@ -951,8 +951,8 @@ void ShaderTranslator::TranslateExecInstructions(const ParsedExecInstruction& in
   const std::vector<Shader::ControlFlowMemExportInfo>& cf_memexport_info =
       current_shader().cf_memexport_info();
   uint8_t eM_potentially_written_before =
-      instr.dword_index < cf_memexport_info.size()
-          ? cf_memexport_info[instr.dword_index].eM_potentially_written_before
+      instr.instruction_index < cf_memexport_info.size()
+          ? cf_memexport_info[instr.instruction_index].eM_potentially_written_before
           : 0;
 
   const uint32_t* ucode_dwords = current_shader().ucode_data().data();
@@ -969,7 +969,7 @@ void ShaderTranslator::TranslateExecInstructions(const ParsedExecInstruction& in
         if (ParseVertexFetchInstruction(vfetch_op, previous_vfetch_full_, vfetch_instr)) {
           previous_vfetch_full_ = vfetch_op;
         }
-        vfetch_instr.dword_index = instr_offset;
+        vfetch_instr.instruction_index = instr_offset;
         ProcessVertexFetchInstruction(vfetch_instr);
       } else {
         ParsedTextureFetchInstruction tfetch_instr;
