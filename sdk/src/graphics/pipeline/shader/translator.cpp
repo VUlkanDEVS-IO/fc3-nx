@@ -314,9 +314,13 @@ void Shader::AnalyzeUcode(string::StringBuffer& ucode_disasm_buffer) {
     }
   }
 
+  size_t vertex_fetch_attribute_count = 0;
+  for (const auto& binding : vertex_bindings_) {
+    vertex_fetch_attribute_count += binding.attributes.size();
+  }
   vertex_fetch_attributes_supported_ =
       type() == xenos::ShaderType::kVertex && has_vertex_fetch_instruction_ &&
-      vertex_fetch_attributes_candidate_;
+      vertex_fetch_attributes_candidate_ && vertex_fetch_attribute_count <= 16;
   is_ucode_analyzed_ = true;
 
   // An empty shader can be created internally by shader translators as a dummy,
@@ -505,6 +509,36 @@ void Shader::GatherAluInstructionInformation(const AluInstruction& op, uint32_t 
                    ucode::kAluOpChangedStatePixelKill) ||
                   (ucode::GetAluScalarOpcodeInfo(op.scalar_opcode()).changed_state &
                    ucode::kAluOpChangedStatePixelKill);
+
+  if (type() == xenos::ShaderType::kVertex) {
+    auto reads_vertex_index_x = [](const InstructionOperand& operand) {
+      if (operand.storage_source != InstructionStorageSource::kRegister) {
+        return false;
+      }
+      if (operand.storage_addressing_mode != InstructionStorageAddressingMode::kAbsolute) {
+        return true;
+      }
+      if (operand.storage_index != 0) {
+        return false;
+      }
+      for (size_t component = 0; component < operand.component_count; ++component) {
+        if (operand.GetComponent(component) == SwizzleSource::kX) {
+          return true;
+        }
+      }
+      return false;
+    };
+    for (size_t i = 0; i < instr.vector_operand_count; ++i) {
+      if (reads_vertex_index_x(instr.vector_operands[i])) {
+        vertex_fetch_attributes_candidate_ = false;
+      }
+    }
+    for (size_t i = 0; i < instr.scalar_operand_count; ++i) {
+      if (reads_vertex_index_x(instr.scalar_operands[i])) {
+        vertex_fetch_attributes_candidate_ = false;
+      }
+    }
+  }
 
   GatherAluResultInformation(instr.vector_and_constant_result, exec_cf_index);
   GatherAluResultInformation(instr.scalar_result, exec_cf_index);
