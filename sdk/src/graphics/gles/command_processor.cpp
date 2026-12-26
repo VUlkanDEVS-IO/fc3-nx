@@ -210,7 +210,7 @@ bool ValidateGlesProgramInputs(GLuint program, const Shader& vertex_shader,
   if (vertex_shader.vertex_fetch_attributes_supported()) {
     for (const auto& binding : vertex_shader.vertex_bindings()) {
       for (const auto& attribute : binding.attributes) {
-        if (attribute.fetch_instr.dword_index == UINT32_MAX ||
+        if (attribute.fetch_instr.instruction_index == UINT32_MAX ||
             expected_locations.size() >= 16) {
           reason = "Xenos vertex-fetch input metadata exceeds the GLES attribute contract";
           return false;
@@ -892,12 +892,12 @@ bool GlesCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type, uint32_t in
     std::vector<GlesVertexAttributeLocation> locations;
     for (const auto& binding : active_vertex_shader_->vertex_bindings()) {
       for (const auto& attribute : binding.attributes) {
-        if (locations.size() >= 16 || attribute.fetch_instr.dword_index == UINT32_MAX) {
+        if (locations.size() >= 16 || attribute.fetch_instr.instruction_index == UINT32_MAX) {
           REXGPU_ERROR("GLES: invalid Xenos fetch-to-input location map");
           clear_draw_cache();
           return false;
         }
-        locations.push_back({attribute.fetch_instr.dword_index,
+        locations.push_back({attribute.fetch_instr.instruction_index,
                              static_cast<GLuint>(locations.size())});
       }
     }
