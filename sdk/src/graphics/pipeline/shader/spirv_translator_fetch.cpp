@@ -36,15 +36,15 @@ void SpirvShaderTranslator::ProcessVertexFetchInstruction(
       return;
     }
     EnsureBuildPointAvailable();
-    if (instr.dword_index >= input_vertex_fetch_attributes_.size() ||
-        input_vertex_fetch_attributes_[instr.dword_index] == spv::NoResult ||
+    if (instr.instruction_index >= input_vertex_fetch_attributes_.size() ||
+        input_vertex_fetch_attributes_[instr.instruction_index] == spv::NoResult ||
         instr.attributes.data_format == xenos::VertexFormat::kUndefined) {
       EmitTranslationError("Xenos vertex fetch has no decoded GLES input");
       StoreResult(instr.result, spv::NoResult);
       return;
     }
     const spv::Id decoded = builder_->createLoad(
-        input_vertex_fetch_attributes_[instr.dword_index], spv::NoPrecision);
+        input_vertex_fetch_attributes_[instr.instruction_index], spv::NoPrecision);
     const uint32_t format_components =
         xenos::GetVertexFormatComponentCount(instr.attributes.data_format);
     std::vector<spv::Id> result_components;
