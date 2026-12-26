@@ -811,25 +811,32 @@ bool GlesCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type, uint32_t in
       return false;
   }
 
-  uint32_t min_vertex = register_file_->Get<reg::VGT_INDX_OFFSET>().indx_offset;
-  uint32_t vertex_count = result.host_draw_vertex_count;
-  if (indexed) {
+  uint32_t min_vertex = 0;
+  uint32_t vertex_count = 0;
+  if (active_vertex_shader_->vertex_fetch_attributes_supported()) {
+    min_vertex = register_file_->Get<reg::VGT_INDX_OFFSET>().indx_offset;
+    vertex_count = result.host_draw_vertex_count;
+  }
+  if (active_vertex_shader_->vertex_fetch_attributes_supported() && indexed) {
     uint32_t raw_min_index = UINT32_MAX;
     uint32_t raw_max_index = 0;
     bool found_vertex = false;
     if (index_type == GL_UNSIGNED_SHORT) {
-      const auto* indices = static_cast<const uint16_t*>(index_data);
+      const auto* indices = static_cast<const uint8_t*>(index_data);
       for (uint32_t i = 0; i < result.host_draw_vertex_count; ++i) {
-        const uint32_t value = indices[i];
+        uint16_t raw_value = 0;
+        std::memcpy(&raw_value, indices + size_t(i) * sizeof(uint16_t), sizeof(uint16_t));
+        const uint32_t value = raw_value;
         if (result.host_primitive_reset_enabled && value == UINT16_MAX) continue;
         raw_min_index = std::min(raw_min_index, value);
         raw_max_index = std::max(raw_max_index, value);
         found_vertex = true;
       }
     } else {
-      const auto* indices = static_cast<const uint32_t*>(index_data);
+      const auto* indices = static_cast<const uint8_t*>(index_data);
       for (uint32_t i = 0; i < result.host_draw_vertex_count; ++i) {
-        const uint32_t value = indices[i];
+        uint32_t value = 0;
+        std::memcpy(&value, indices + size_t(i) * sizeof(uint32_t), sizeof(uint32_t));
         if (result.host_primitive_reset_enabled && value == UINT32_MAX) continue;
         raw_min_index = std::min(raw_min_index, value);
         raw_max_index = std::max(raw_max_index, value);
@@ -859,22 +866,26 @@ bool GlesCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type, uint32_t in
       return false;
     }
     if (index_type == GL_UNSIGNED_SHORT) {
-      const auto* source = static_cast<const uint16_t*>(index_data);
-      auto* destination = reinterpret_cast<uint16_t*>(rebased_index_staging.data());
+      const auto* source = static_cast<const uint8_t*>(index_data);
+      auto* destination = rebased_index_staging.data();
       for (uint32_t i = 0; i < result.host_draw_vertex_count; ++i) {
-        const uint16_t value = source[i];
-        destination[i] = result.host_primitive_reset_enabled && value == UINT16_MAX
-                             ? value
-                             : static_cast<uint16_t>(uint32_t(value) - raw_min_index);
+        uint16_t value = 0;
+        std::memcpy(&value, source + size_t(i) * sizeof(uint16_t), sizeof(uint16_t));
+        const uint16_t rebased = result.host_primitive_reset_enabled && value == UINT16_MAX
+                                     ? value
+                                     : static_cast<uint16_t>(uint32_t(value) - raw_min_index);
+        std::memcpy(destination + size_t(i) * sizeof(uint16_t), &rebased, sizeof(uint16_t));
       }
     } else {
-      const auto* source = static_cast<const uint32_t*>(index_data);
-      auto* destination = reinterpret_cast<uint32_t*>(rebased_index_staging.data());
+      const auto* source = static_cast<const uint8_t*>(index_data);
+      auto* destination = rebased_index_staging.data();
       for (uint32_t i = 0; i < result.host_draw_vertex_count; ++i) {
-        const uint32_t value = source[i];
-        destination[i] = result.host_primitive_reset_enabled && value == UINT32_MAX
-                             ? value
-                             : value - raw_min_index;
+        uint32_t value = 0;
+        std::memcpy(&value, source + size_t(i) * sizeof(uint32_t), sizeof(uint32_t));
+        const uint32_t rebased = result.host_primitive_reset_enabled && value == UINT32_MAX
+                                     ? value
+                                     : value - raw_min_index;
+        std::memcpy(destination + size_t(i) * sizeof(uint32_t), &rebased, sizeof(uint32_t));
       }
     }
     index_data = rebased_index_staging.data();
