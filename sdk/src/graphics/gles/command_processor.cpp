@@ -20,6 +20,7 @@
 #include <rex/string/buffer.h>
 
 #include "egl_provider.h"
+#include "vertex_fetch.h"
 
 namespace rex::graphics::gles {
 namespace {
@@ -150,9 +151,14 @@ uint64_t GetGlesShaderModification(SpirvShader& shader, RegisterFile& register_f
       shader.GetDynamicAddressableRegisterCount(
           shader.type() == xenos::ShaderType::kVertex ? program_control.vs_num_reg
                                                        : program_control.ps_num_reg);
-  return shader.type() == xenos::ShaderType::kVertex
-             ? translator.GetDefaultVertexShaderModification(dynamic_register_count)
-             : translator.GetDefaultPixelShaderModification(dynamic_register_count);
+  if (shader.type() == xenos::ShaderType::kVertex) {
+    SpirvShaderTranslator::Modification modification(
+        translator.GetDefaultVertexShaderModification(dynamic_register_count));
+    modification.vertex.gles_vertex_fetch_attributes =
+        shader.vertex_fetch_attributes_supported() ? 1u : 0u;
+    return modification.value;
+  }
+  return translator.GetDefaultPixelShaderModification(dynamic_register_count);
 }
 
 bool LinkGlesProgram(GLuint vertex_shader, GLuint pixel_shader, GLuint& program_out) {
@@ -200,54 +206,39 @@ bool ValidateGlesProgramInputs(GLuint program, const Shader& vertex_shader,
   glGetProgramInterfaceiv(program, GL_UNIFORM_BLOCK, GL_ACTIVE_RESOURCES, &uniform_blocks);
   glGetProgramiv(program, GL_ACTIVE_UNIFORMS, &active_uniforms);
 
-  // The upstream Xenos translator currently lowers vfetch_full/vfetch_mini to
-  // LoadUint32FromSharedMemory() operations. It does not automatically expose
-  // those results as GLES vertex attributes. Never accept an empty GL input
-  // interface as proof that a vertex shader's fetches have been supplied.
-  std::unordered_set<GLuint> expected_locations;
-  for (const auto& binding : vertex_shader.vertex_bindings()) {
-    for (const auto& attribute : binding.attributes) {
-      const auto& result = attribute.fetch_instr.result;
-      if (result.storage_target == InstructionStorageTarget::kRegister &&
-          result.GetUsedWriteMask() != 0) {
-        if (result.storage_index >= 16) {
-          reason = "Xenos vertex fetch register exceeds the GLES 3.x minimum attribute limit";
+  std::vector<GLuint> expected_locations;
+  if (vertex_shader.vertex_fetch_attributes_supported()) {
+    for (const auto& binding : vertex_shader.vertex_bindings()) {
+      for (const auto& attribute : binding.attributes) {
+        if (attribute.fetch_instr.dword_index == UINT32_MAX ||
+            expected_locations.size() >= 16) {
+          reason = "Xenos vertex-fetch input metadata exceeds the GLES attribute contract";
           return false;
         }
-        expected_locations.insert(result.storage_index);
+        expected_locations.push_back(static_cast<GLuint>(expected_locations.size()));
       }
     }
-  }
-
-  if (!expected_locations.empty() && vertex_inputs == 0) {
-    reason = "Xenos vertex shader uses " + std::to_string(expected_locations.size()) +
-             " fetch-result register(s), but translated GLES exposes zero active vertex "
-             "attributes; vfetch is still lowered to shared-memory loads, so submitting "
-             "this draw would silently ignore its geometry";
-    return false;
-  }
-  if (expected_locations.empty() && vertex_inputs != 0) {
-    reason = "translated GLES vertex inputs have no matching Xenos fetch-result metadata";
+  } else if (!vertex_shader.vertex_bindings().empty() && vertex_inputs != 0) {
+    reason = "shader uses Xenos vertex fetches but failed the conservative r0.x attribute-lowering analysis";
     return false;
   }
 
-  std::unordered_set<GLuint> linked_locations;
+  if (vertex_inputs != static_cast<GLint>(expected_locations.size())) {
+    reason = "translated GLES vertex-input count does not match the analyzed Xenos fetch instructions";
+    return false;
+  }
+
   for (GLint resource = 0; resource < vertex_inputs; ++resource) {
-    const GLenum properties[] = {GL_LOCATION, GL_ARRAY_SIZE};
-    GLint values[2] = {-1, 0};
-    glGetProgramResourceiv(program, GL_PROGRAM_INPUT, static_cast<GLuint>(resource), 2,
-                           properties, 2, nullptr, values);
-    if (values[0] < 0 || values[1] != 1 ||
-        !expected_locations.contains(static_cast<GLuint>(values[0]))) {
-      reason = "translated GLES input location/array does not match a scalar Xenos fetch-result "
-               "register mapping";
+    const GLenum properties[] = {GL_LOCATION, GL_ARRAY_SIZE, GL_TYPE};
+    GLint values[3] = {-1, 0, 0};
+    glGetProgramResourceiv(program, GL_PROGRAM_INPUT, static_cast<GLuint>(resource), 3,
+                           properties, 3, nullptr, values);
+    if (values[0] < 0 || values[1] != 1 || values[2] != GL_FLOAT_VEC4 ||
+        std::find(expected_locations.begin(), expected_locations.end(),
+                  static_cast<GLuint>(values[0])) == expected_locations.end()) {
+      reason = "translated GLES input must be a float4 at the location assigned to its Xenos fetch instruction";
       return false;
     }
-    linked_locations.insert(static_cast<GLuint>(values[0]));
-  }
-  if (linked_locations.size() != expected_locations.size()) {
-    reason = "not every Xenos vertex fetch-result register is exposed as an active GLES input";
-    return false;
   }
 
   if (storage_blocks != 0) {
@@ -757,6 +748,7 @@ bool GlesCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type, uint32_t in
 
   const void* index_data = nullptr;
   std::vector<uint8_t> guest_index_staging;
+  std::vector<uint8_t> rebased_index_staging;
   switch (result.index_buffer_type) {
     case PrimitiveProcessor::ProcessedIndexBufferType::kNone:
       break;
@@ -819,7 +811,109 @@ bool GlesCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type, uint32_t in
       return false;
   }
 
+  uint32_t min_vertex = register_file_->Get<reg::VGT_INDX_OFFSET>().indx_offset;
+  uint32_t vertex_count = result.host_draw_vertex_count;
+  if (indexed) {
+    uint32_t raw_min_index = UINT32_MAX;
+    uint32_t raw_max_index = 0;
+    bool found_vertex = false;
+    if (index_type == GL_UNSIGNED_SHORT) {
+      const auto* indices = static_cast<const uint16_t*>(index_data);
+      for (uint32_t i = 0; i < result.host_draw_vertex_count; ++i) {
+        const uint32_t value = indices[i];
+        if (result.host_primitive_reset_enabled && value == UINT16_MAX) continue;
+        raw_min_index = std::min(raw_min_index, value);
+        raw_max_index = std::max(raw_max_index, value);
+        found_vertex = true;
+      }
+    } else {
+      const auto* indices = static_cast<const uint32_t*>(index_data);
+      for (uint32_t i = 0; i < result.host_draw_vertex_count; ++i) {
+        const uint32_t value = indices[i];
+        if (result.host_primitive_reset_enabled && value == UINT32_MAX) continue;
+        raw_min_index = std::min(raw_min_index, value);
+        raw_max_index = std::max(raw_max_index, value);
+        found_vertex = true;
+      }
+    }
+    if (!found_vertex) {
+      clear_draw_cache();
+      return true;
+    }
+    const uint64_t adjusted_min = uint64_t(min_vertex) + raw_min_index;
+    const uint64_t adjusted_max = uint64_t(min_vertex) + raw_max_index;
+    if (adjusted_min > UINT32_MAX || adjusted_max > UINT32_MAX ||
+        adjusted_max - adjusted_min + 1 > UINT32_MAX) {
+      REXGPU_ERROR("GLES: indexed Xenos vertex range overflows 32-bit guest addressing");
+      clear_draw_cache();
+      return false;
+    }
+    min_vertex = static_cast<uint32_t>(adjusted_min);
+    vertex_count = static_cast<uint32_t>(adjusted_max - adjusted_min + 1);
+
+    try {
+      rebased_index_staging.resize(index_bytes);
+    } catch (...) {
+      REXGPU_ERROR("GLES: CPU allocation failed while rebasing Xenos draw indices");
+      clear_draw_cache();
+      return false;
+    }
+    if (index_type == GL_UNSIGNED_SHORT) {
+      const auto* source = static_cast<const uint16_t*>(index_data);
+      auto* destination = reinterpret_cast<uint16_t*>(rebased_index_staging.data());
+      for (uint32_t i = 0; i < result.host_draw_vertex_count; ++i) {
+        const uint16_t value = source[i];
+        destination[i] = result.host_primitive_reset_enabled && value == UINT16_MAX
+                             ? value
+                             : static_cast<uint16_t>(uint32_t(value) - raw_min_index);
+      }
+    } else {
+      const auto* source = static_cast<const uint32_t*>(index_data);
+      auto* destination = reinterpret_cast<uint32_t*>(rebased_index_staging.data());
+      for (uint32_t i = 0; i < result.host_draw_vertex_count; ++i) {
+        const uint32_t value = source[i];
+        destination[i] = result.host_primitive_reset_enabled && value == UINT32_MAX
+                             ? value
+                             : value - raw_min_index;
+      }
+    }
+    index_data = rebased_index_staging.data();
+  }
+
   glBindVertexArray(vertex_array_object_);
+  GLint max_vertex_attributes = 0;
+  glGetIntegerv(GL_MAX_VERTEX_ATTRIBS, &max_vertex_attributes);
+  for (GLint location = 0; location < max_vertex_attributes; ++location) {
+    glDisableVertexAttribArray(static_cast<GLuint>(location));
+  }
+
+  GlesVertexFetch vertex_fetch(*register_file_, *memory_);
+  if (active_vertex_shader_->vertex_fetch_attributes_supported()) {
+    std::vector<GlesVertexAttributeLocation> locations;
+    for (const auto& binding : active_vertex_shader_->vertex_bindings()) {
+      for (const auto& attribute : binding.attributes) {
+        if (locations.size() >= 16 || attribute.fetch_instr.dword_index == UINT32_MAX) {
+          REXGPU_ERROR("GLES: invalid Xenos fetch-to-input location map");
+          clear_draw_cache();
+          return false;
+        }
+        locations.push_back({attribute.fetch_instr.dword_index,
+                             static_cast<GLuint>(locations.size())});
+      }
+    }
+    for (const auto& binding : active_vertex_shader_->vertex_bindings()) {
+      GlesVertexBinding uploaded;
+      std::string vertex_error;
+      if (!vertex_fetch.Upload(binding, locations, min_vertex, vertex_count, uploaded,
+                               vertex_error) ||
+          !vertex_fetch.Bind(uploaded, vertex_error)) {
+        REXGPU_ERROR("GLES: Xenos vertex attribute staging/binding failed: {}", vertex_error);
+        clear_draw_cache();
+        return false;
+      }
+    }
+  }
+
   GLint previous_element_buffer = 0;
   glGetIntegerv(GL_ELEMENT_ARRAY_BUFFER_BINDING, &previous_element_buffer);
   if (indexed) {
