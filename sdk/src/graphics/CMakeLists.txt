@@ -133,10 +133,30 @@ if(REXGLUE_USE_GLES)
     pkg_check_modules(EGL REQUIRED IMPORTED_TARGET egl)
     pkg_check_modules(GLESV2 REQUIRED IMPORTED_TARGET glesv2)
     # Use static SPIRV-Cross archives so the R36S plugin has no extra runtime dependency.
-    find_path(SPIRV_CROSS_INCLUDE_DIR NAMES spirv_cross_c.h PATH_SUFFIXES spirv_cross REQUIRED)
-    find_library(SPIRV_CROSS_C_LIBRARY NAMES spirv-cross-c REQUIRED)
-    find_library(SPIRV_CROSS_GLSL_LIBRARY NAMES spirv-cross-glsl REQUIRED)
-    find_library(SPIRV_CROSS_CORE_LIBRARY NAMES spirv-cross-core REQUIRED)
+    # CI builds a pinned upstream checkout into SPIRV_CROSS_ROOT. Prefer that
+    # prefix explicitly instead of accidentally finding unrelated host packages.
+    set(SPIRV_CROSS_ROOT "" CACHE PATH "SPIRV-Cross install prefix")
+    find_path(SPIRV_CROSS_INCLUDE_DIR
+        NAMES spirv_cross_c.h
+        HINTS "${SPIRV_CROSS_ROOT}/include"
+        PATH_SUFFIXES spirv_cross
+        REQUIRED)
+    find_library(SPIRV_CROSS_C_LIBRARY
+        NAMES spirv-cross-c
+        HINTS "${SPIRV_CROSS_ROOT}/lib" "${SPIRV_CROSS_ROOT}/lib64"
+        REQUIRED)
+    find_library(SPIRV_CROSS_GLSL_LIBRARY
+        NAMES spirv-cross-glsl
+        HINTS "${SPIRV_CROSS_ROOT}/lib" "${SPIRV_CROSS_ROOT}/lib64"
+        REQUIRED)
+    find_library(SPIRV_CROSS_CORE_LIBRARY
+        NAMES spirv-cross-core
+        HINTS "${SPIRV_CROSS_ROOT}/lib" "${SPIRV_CROSS_ROOT}/lib64"
+        REQUIRED)
+    message(STATUS "SPIRV-Cross headers: ${SPIRV_CROSS_INCLUDE_DIR}")
+    message(STATUS "SPIRV-Cross C library: ${SPIRV_CROSS_C_LIBRARY}")
+    message(STATUS "SPIRV-Cross GLSL library: ${SPIRV_CROSS_GLSL_LIBRARY}")
+    message(STATUS "SPIRV-Cross core library: ${SPIRV_CROSS_CORE_LIBRARY}")
     target_include_directories(rexgpu-xenos PRIVATE ${SPIRV_CROSS_INCLUDE_DIR})
     target_compile_definitions(rexgpu-xenos PRIVATE REX_HAS_GLES=1)
     target_link_libraries(rexgpu-xenos PRIVATE
