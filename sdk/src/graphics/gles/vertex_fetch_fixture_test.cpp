@@ -65,7 +65,7 @@ rexgpu_xenos_vertex_fetch_fixture_test(const char* fixture_path) {
       index.component_count != 1 ||
       index.GetComponent(0) != rex::graphics::SwizzleSource::kX ||
       mini.instruction_index != 2 || !mini.is_mini_fetch ||
-      mini.result.storage_index != 1 ||
+      mini.result.storage_index != 2 ||
       mini.attributes.data_format != rex::graphics::xenos::VertexFormat::k_8_8_8_8 ||
       mini.attributes.stride != 4 || mini.attributes.offset != 1 ||
       mini.operands[0].storage_index != 0 ||
