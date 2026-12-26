@@ -28,6 +28,47 @@ void SpirvShaderTranslator::ProcessVertexFetchInstruction(
     const ParsedVertexFetchInstruction& instr) {
   UpdateInstructionPredication(instr.is_predicated, instr.predicate_condition);
 
+  const Modification modification = GetSpirvShaderModification();
+  if (IsSpirvVertexShader() && modification.vertex.gles_vertex_fetch_attributes) {
+    const uint32_t used_result_components = instr.result.GetUsedResultComponents();
+    if (!used_result_components) {
+      StoreResult(instr.result, spv::NoResult);
+      return;
+    }
+    EnsureBuildPointAvailable();
+    if (instr.dword_index >= input_vertex_fetch_attributes_.size() ||
+        input_vertex_fetch_attributes_[instr.dword_index] == spv::NoResult ||
+        instr.attributes.data_format == xenos::VertexFormat::kUndefined) {
+      EmitTranslationError("Xenos vertex fetch has no decoded GLES input");
+      StoreResult(instr.result, spv::NoResult);
+      return;
+    }
+    const spv::Id decoded = builder_->createLoad(
+        input_vertex_fetch_attributes_[instr.dword_index], spv::NoPrecision);
+    const uint32_t format_components =
+        xenos::GetVertexFormatComponentCount(instr.attributes.data_format);
+    std::vector<spv::Id> result_components;
+    result_components.reserve(rex::bit_count(used_result_components));
+    for (uint32_t component = 0; component < 4; ++component) {
+      if (!(used_result_components & (UINT32_C(1) << component))) {
+        continue;
+      }
+      result_components.push_back(
+          component < format_components
+              ? builder_->createCompositeExtract(decoded, type_float_, component)
+              : const_float_0_);
+    }
+    spv::Id result = spv::NoResult;
+    if (result_components.size() == 1) {
+      result = result_components[0];
+    } else if (!result_components.empty()) {
+      result = builder_->createCompositeConstruct(
+          type_float_vectors_[result_components.size() - 1], result_components);
+    }
+    StoreResult(instr.result, result);
+    return;
+  }
+
   uint32_t used_result_components = instr.result.GetUsedResultComponents();
   uint32_t needed_words =
       xenos::GetVertexFormatNeededWords(instr.attributes.data_format, used_result_components);
