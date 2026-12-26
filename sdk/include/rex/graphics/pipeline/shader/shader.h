@@ -417,6 +417,8 @@ struct ParsedAllocInstruction {
 };
 
 struct ParsedVertexFetchInstruction {
+  // Dword address of the instruction in the guest microcode.
+  uint32_t dword_index = UINT32_MAX;
   // Opcode for the instruction.
   ucode::FetchOpcode opcode;
   // Friendly name of the instruction.
@@ -849,6 +851,10 @@ class Shader {
   // All vertex bindings used in the shader.
   const std::vector<VertexBinding>& vertex_bindings() const { return vertex_bindings_; }
 
+  // True only when every active vfetch uses the untouched r0.x vertex index.
+  // This is a conservative prerequisite for lowering guest fetches to GLES inputs.
+  bool vertex_fetch_attributes_supported() const { return vertex_fetch_attributes_supported_; }
+
   // All texture bindings used in the shader.
   const std::vector<TextureBinding>& texture_bindings() const { return texture_bindings_; }
 
@@ -1001,6 +1007,10 @@ class Shader {
   // translation modifications in this case), also some info needed for drawing
   // is collected during the ucode analysis.
   bool is_ucode_analyzed_ = false;
+  bool vertex_fetch_attributes_supported_ = false;
+  bool vertex_fetch_attributes_candidate_ = true;
+  bool vertex_fetch_index_register_valid_ = true;
+  bool has_vertex_fetch_instruction_ = false;
 
   std::string ucode_disassembly_;
   std::vector<VertexBinding> vertex_bindings_;
@@ -1039,6 +1049,7 @@ class Shader {
                              uint32_t& unique_texture_bindings,
                              string::StringBuffer& ucode_disasm_buffer);
   void GatherVertexFetchInformation(const ucode::VertexFetchInstruction& op,
+                                    uint32_t dword_index,
                                     ucode::VertexFetchInstruction& previous_vfetch_full,
                                     string::StringBuffer& ucode_disasm_buffer);
   void GatherTextureFetchInformation(const ucode::TextureFetchInstruction& op,
