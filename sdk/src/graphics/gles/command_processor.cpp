@@ -154,9 +154,11 @@ bool GlesCommandProcessor::SetupContext() {
 void GlesCommandProcessor::ShutdownContext() {
   // GL objects are owned by the command worker and must be destroyed while its
   // context is current. The CPU-side ucode cache contains no GL resources.
-  for (const auto& entry : gl_shader_objects_) {
-    if (entry.second) {
-      glDeleteShader(static_cast<GLuint>(entry.second));
+  for (const auto& shader_entry : gl_shader_objects_) {
+    for (const auto& variant_entry : shader_entry.second) {
+      if (variant_entry.second) {
+        glDeleteShader(static_cast<GLuint>(variant_entry.second));
+      }
     }
   }
   gl_shader_objects_.clear();
@@ -210,28 +212,42 @@ Shader* GlesCommandProcessor::LoadShader(xenos::ShaderType shader_type, uint32_t
       return nullptr;
     }
 
-    SpirvShaderTranslator::Features features(false);
-    SpirvShaderTranslator translator(features, false, false, false);
-    auto* translation = created->GetOrCreateTranslation(0);
-    if (!translation || !translator.TranslateAnalyzedShader(*translation) ||
-        !translation->is_valid() || translation->translated_binary().empty()) {
-      REXGPU_ERROR("GLES: Xenos {} shader translation to SPIR-V failed at 0x{:08X}",
-                   shader_type == xenos::ShaderType::kVertex ? "vertex" : "pixel",
-                   guest_address);
-      if (translation) {
-        for (const auto& error : translation->errors()) {
-          REXGPU_ERROR("  shader translator: {}", error.message);
-        }
-      }
-      return nullptr;
-    }
-
     shader = created.get();
     shader_cache_.emplace(hash, std::move(created));
   }
 
-  if (gl_shader_objects_.find(shader) == gl_shader_objects_.end()) {
-    auto* translation = shader->GetOrCreateTranslation(0);
+  if (!register_file_) {
+    REXGPU_ERROR("GLES: cannot specialize Xenos shader without the GPU register file");
+    return nullptr;
+  }
+
+  const auto& program_control = register_file_->Get<reg::SQ_PROGRAM_CNTL>();
+  SpirvShaderTranslator::Features features(false);
+  SpirvShaderTranslator translator(features, false, false, false);
+  const uint32_t dynamic_register_count =
+      shader->GetDynamicAddressableRegisterCount(
+          shader_type == xenos::ShaderType::kVertex ? program_control.vs_num_reg
+                                                     : program_control.ps_num_reg);
+  const uint64_t modification =
+      shader_type == xenos::ShaderType::kVertex
+          ? translator.GetDefaultVertexShaderModification(dynamic_register_count)
+          : translator.GetDefaultPixelShaderModification(dynamic_register_count);
+  auto* translation = shader->GetOrCreateTranslation(modification);
+  if (!translation ||
+      (!translation->is_translated() && !translator.TranslateAnalyzedShader(*translation)) ||
+      !translation->is_valid() || translation->translated_binary().empty()) {
+    REXGPU_ERROR("GLES: Xenos {} shader translation to SPIR-V failed at 0x{:08X}",
+                 shader_type == xenos::ShaderType::kVertex ? "vertex" : "pixel", guest_address);
+    if (translation) {
+      for (const auto& error : translation->errors()) {
+        REXGPU_ERROR("  shader translator: {}", error.message);
+      }
+    }
+    return nullptr;
+  }
+
+  auto& shader_variants = gl_shader_objects_[shader];
+  if (shader_variants.find(modification) == shader_variants.end()) {
     std::string glsl;
     if (!translation || !CrossCompileToGles(translation->translated_binary(), glsl)) {
       REXGPU_ERROR("GLES: SPIR-V cross-compilation failed for guest shader 0x{:08X}",
@@ -245,10 +261,10 @@ Shader* GlesCommandProcessor::LoadShader(xenos::ShaderType shader_type, uint32_t
                    guest_address);
       return nullptr;
     }
-    gl_shader_objects_.emplace(shader, gl_shader);
-    REXGPU_INFO("GLES: compiled Xenos {} shader {:016X} ({} dwords, {} GLSL bytes)",
+    shader_variants.emplace(modification, gl_shader);
+    REXGPU_INFO("GLES: compiled Xenos {} shader {:016X}/mod {:016X} ({} dwords, {} GLSL bytes)",
                 shader_type == xenos::ShaderType::kVertex ? "vertex" : "pixel",
-                hash, dword_count, glsl.size());
+                hash, modification, dword_count, glsl.size());
   }
 
   return shader;

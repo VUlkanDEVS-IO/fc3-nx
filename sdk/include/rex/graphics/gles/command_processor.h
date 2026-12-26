@@ -25,10 +25,11 @@ class GlesCommandProcessor final : public CommandProcessor {
   bool IssueCopy() override;
 
  private:
-  // Xenos microcode is translated by the existing ReXGlue SPIR-V translator,
-  // then cross-compiled to GLSL ES 3.20 for the Mali GLES driver.
+  // Keep the analyzed guest microcode separate from host variants. The same
+  // Xenos shader can require distinct SPIR-V modifications as SQ_PROGRAM_CNTL
+  // changes its dynamically addressable register window.
   std::unordered_map<uint64_t, std::unique_ptr<SpirvShader>> shader_cache_;
-  std::unordered_map<const Shader*, uint32_t> gl_shader_objects_;
+  std::unordered_map<const Shader*, std::unordered_map<uint64_t, uint32_t>> gl_shader_objects_;
 };
 
 }  // namespace rex::graphics::gles
