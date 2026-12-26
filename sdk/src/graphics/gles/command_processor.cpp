@@ -133,6 +133,85 @@ GLuint CompileGlesShader(xenos::ShaderType shader_type, const std::string& sourc
   return shader;
 }
 
+
+uint64_t GetGlesShaderModification(SpirvShader& shader, RegisterFile& register_file) {
+  const auto& program_control = register_file.Get<reg::SQ_PROGRAM_CNTL>();
+  SpirvShaderTranslator::Features features(false);
+  features.full_draw_index_uint32 = true;
+  GLint64 max_storage_block_size = 0;
+  glGetInteger64v(GL_MAX_SHADER_STORAGE_BLOCK_SIZE, &max_storage_block_size);
+  if (max_storage_block_size > 0) {
+    features.max_storage_buffer_range = static_cast<uint32_t>(
+        std::min<GLint64>(max_storage_block_size, UINT32_MAX));
+  }
+  SpirvShaderTranslator translator(features, false, false, false);
+  const uint32_t dynamic_register_count =
+      shader.GetDynamicAddressableRegisterCount(
+          shader.type() == xenos::ShaderType::kVertex ? program_control.vs_num_reg
+                                                       : program_control.ps_num_reg);
+  return shader.type() == xenos::ShaderType::kVertex
+             ? translator.GetDefaultVertexShaderModification(dynamic_register_count)
+             : translator.GetDefaultPixelShaderModification(dynamic_register_count);
+}
+
+bool LinkGlesProgram(GLuint vertex_shader, GLuint pixel_shader, GLuint& program_out) {
+  program_out = 0;
+  if (!vertex_shader || !pixel_shader) {
+    REXGPU_ERROR("GLES: draw rejected because an active vertex/pixel shader is missing");
+    return false;
+  }
+  const GLuint program = glCreateProgram();
+  if (!program) {
+    REXGPU_ERROR("GLES: glCreateProgram failed (GL error 0x{:04X})", glGetError());
+    return false;
+  }
+  glAttachShader(program, vertex_shader);
+  glAttachShader(program, pixel_shader);
+  glLinkProgram(program);
+  GLint linked = GL_FALSE;
+  glGetProgramiv(program, GL_LINK_STATUS, &linked);
+  if (linked != GL_TRUE) {
+    GLint log_length = 0;
+    glGetProgramiv(program, GL_INFO_LOG_LENGTH, &log_length);
+    std::string log(static_cast<size_t>(std::max(log_length, 1)), '\\0');
+    GLsizei written = 0;
+    glGetProgramInfoLog(program, static_cast<GLsizei>(log.size()), &written, log.data());
+    log.resize(static_cast<size_t>(std::max<GLsizei>(written, 0)));
+    REXGPU_ERROR("GLES: translated Xenos vertex/pixel program link failed: {}",
+                 log.empty() ? "driver returned no linker log" : log);
+    glDeleteProgram(program);
+    return false;
+  }
+  glDetachShader(program, vertex_shader);
+  glDetachShader(program, pixel_shader);
+  program_out = program;
+  return true;
+}
+
+bool ValidateGlesProgramInputs(GLuint program, std::string& reason) {
+  GLint vertex_inputs = 0;
+  GLint storage_blocks = 0;
+  GLint uniform_blocks = 0;
+  GLint active_uniforms = 0;
+  glGetProgramInterfaceiv(program, GL_PROGRAM_INPUT, GL_ACTIVE_RESOURCES, &vertex_inputs);
+  glGetProgramInterfaceiv(program, GL_SHADER_STORAGE_BLOCK, GL_ACTIVE_RESOURCES, &storage_blocks);
+  glGetProgramInterfaceiv(program, GL_UNIFORM_BLOCK, GL_ACTIVE_RESOURCES, &uniform_blocks);
+  glGetProgramiv(program, GL_ACTIVE_UNIFORMS, &active_uniforms);
+  if (vertex_inputs != 0) {
+    reason = "translated vertex attributes are not yet mapped to Xenos fetch bindings";
+    return false;
+  }
+  if (storage_blocks != 0) {
+    reason = "shader-storage resources are not yet bound to guest memory; this also covers Mali-G31 vertex-SSBO limitations";
+    return false;
+  }
+  if (uniform_blocks != 0 || active_uniforms != 0) {
+    reason = "translated shader constants, samplers, or uniform blocks are not yet bound";
+    return false;
+  }
+  return true;
+}
+
 bool GetGlesPrimitiveMode(xenos::PrimitiveType primitive_type, GLenum& mode_out) {
   switch (primitive_type) {
     case xenos::PrimitiveType::kPointList:
@@ -463,27 +542,7 @@ Shader* GlesCommandProcessor::LoadShader(xenos::ShaderType shader_type, uint32_t
     return nullptr;
   }
 
-  const auto& program_control = register_file_->Get<reg::SQ_PROGRAM_CNTL>();
-  SpirvShaderTranslator::Features features(false);
-  // GLES 3.2 supports GL_UNSIGNED_INT element indices. Do not make the Xenos
-  // translator synthesize vertex-index loads for a restriction that GLES does
-  // not have. Respect the actual SSBO block-size limit reported by the driver.
-  features.full_draw_index_uint32 = true;
-  GLint64 max_storage_block_size = 0;
-  glGetInteger64v(GL_MAX_SHADER_STORAGE_BLOCK_SIZE, &max_storage_block_size);
-  if (max_storage_block_size > 0) {
-    features.max_storage_buffer_range = static_cast<uint32_t>(
-        std::min<GLint64>(max_storage_block_size, UINT32_MAX));
-  }
-  SpirvShaderTranslator translator(features, false, false, false);
-  const uint32_t dynamic_register_count =
-      shader->GetDynamicAddressableRegisterCount(
-          shader_type == xenos::ShaderType::kVertex ? program_control.vs_num_reg
-                                                     : program_control.ps_num_reg);
-  const uint64_t modification =
-      shader_type == xenos::ShaderType::kVertex
-          ? translator.GetDefaultVertexShaderModification(dynamic_register_count)
-          : translator.GetDefaultPixelShaderModification(dynamic_register_count);
+  const uint64_t modification = GetGlesShaderModification(*shader, *register_file_);
   auto* translation = shader->GetOrCreateTranslation(modification);
   if (!translation ||
       (!translation->is_translated() && !translator.TranslateAnalyzedShader(*translation)) ||
@@ -529,23 +588,18 @@ bool GlesCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type, uint32_t in
   (void)index_count;
   (void)index_buffer_info;
   (void)major_mode_explicit;
-  (void)prim_type;
-  (void)index_count;
-  (void)index_buffer_info;
-  (void)major_mode_explicit;
-  if (!primitive_processor_ || !index_memory_ || !memory_) {
+  if (!primitive_processor_ || !index_memory_ || !memory_ || !register_file_) {
     REXGPU_ERROR("GLES: Xenos primitive processor is not initialized");
     return false;
   }
 
+  auto clear_draw_cache = [this]() { primitive_processor_->ClearCurrentDraw(); };
   PrimitiveProcessor::ProcessingResult result{};
   if (!primitive_processor_->Process(result)) {
-    primitive_processor_->ClearCurrentDraw();
+    clear_draw_cache();
     REXGPU_ERROR("GLES: Xenos primitive/index normalization failed");
     return false;
   }
-
-  auto clear_draw_cache = [this]() { primitive_processor_->ClearCurrentDraw(); };
   if (result.host_vertex_shader_type != Shader::HostVertexShaderType::kVertex) {
     REXGPU_ERROR("GLES: primitive requires an unimplemented Xenos vertex-shader variant {}",
                  uint32_t(result.host_vertex_shader_type));
@@ -560,36 +614,97 @@ bool GlesCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type, uint32_t in
     clear_draw_cache();
     return false;
   }
-
   if (!result.host_draw_vertex_count) {
     clear_draw_cache();
     return true;
   }
+  if (result.host_draw_vertex_count >
+      static_cast<uint32_t>(std::numeric_limits<GLsizei>::max())) {
+    REXGPU_ERROR("GLES: normalized draw count exceeds GLsizei");
+    clear_draw_cache();
+    return false;
+  }
+
+  // Resolve the exact compiled shader variants selected by the current
+  // SQ_PROGRAM_CNTL state. Do not link an arbitrary cached specialization.
+  auto find_shader_object = [this](Shader* active_shader) -> GLuint {
+    if (!active_shader) return 0;
+    const auto found = gl_shader_objects_.find(active_shader);
+    if (found == gl_shader_objects_.end() || !register_file_) return 0;
+    auto* spirv_shader = static_cast<SpirvShader*>(active_shader);
+    const uint64_t modification = GetGlesShaderModification(*spirv_shader, *register_file_);
+    const auto variant = found->second.find(modification);
+    return variant == found->second.end() ? 0 : static_cast<GLuint>(variant->second);
+  };
+  const GLuint vertex_shader = find_shader_object(active_vertex_shader_);
+  const GLuint pixel_shader = find_shader_object(active_pixel_shader_);
+  if (!vertex_shader || !pixel_shader) {
+    REXGPU_ERROR("GLES: no compiled GLES shader variant for the active Xenos draw");
+    clear_draw_cache();
+    return false;
+  }
+
+  const uint64_t program_key = (uint64_t(vertex_shader) << 32) | uint64_t(pixel_shader);
+  GLuint program = 0;
+  const auto cached_program = gl_programs_.find(program_key);
+  if (cached_program != gl_programs_.end()) {
+    program = static_cast<GLuint>(cached_program->second);
+  } else {
+    if (!LinkGlesProgram(vertex_shader, pixel_shader, program)) {
+      clear_draw_cache();
+      return false;
+    }
+    std::string resource_error;
+    if (!ValidateGlesProgramInputs(program, resource_error)) {
+      REXGPU_ERROR("GLES: linked Xenos program cannot be submitted yet: {}", resource_error);
+      glDeleteProgram(program);
+      clear_draw_cache();
+      return false;
+    }
+    gl_programs_.emplace(program_key, program);
+  }
+  glUseProgram(program);
 
   size_t index_bytes = 0;
-  if (result.index_buffer_type != PrimitiveProcessor::ProcessedIndexBufferType::kNone) {
-    const size_t index_size = result.host_index_format == xenos::IndexFormat::kInt16
-                                  ? sizeof(uint16_t)
-                                  : sizeof(uint32_t);
+  GLenum index_type = GL_UNSIGNED_SHORT;
+  const bool indexed =
+      result.index_buffer_type != PrimitiveProcessor::ProcessedIndexBufferType::kNone;
+  if (indexed) {
+    if (result.host_index_format == xenos::IndexFormat::kInt16) {
+      index_type = GL_UNSIGNED_SHORT;
+    } else if (result.host_index_format == xenos::IndexFormat::kInt32) {
+      index_type = GL_UNSIGNED_INT;
+    } else {
+      REXGPU_ERROR("GLES: unsupported normalized Xenos index format");
+      clear_draw_cache();
+      return false;
+    }
+    const size_t index_size = index_type == GL_UNSIGNED_SHORT ? sizeof(uint16_t) : sizeof(uint32_t);
+    if (size_t(result.host_draw_vertex_count) >
+        std::numeric_limits<size_t>::max() / index_size) {
+      clear_draw_cache();
+      return false;
+    }
     index_bytes = size_t(result.host_draw_vertex_count) * index_size;
   }
+
   const void* index_data = nullptr;
   std::vector<uint8_t> guest_index_staging;
-
   switch (result.index_buffer_type) {
     case PrimitiveProcessor::ProcessedIndexBufferType::kNone:
       break;
     case PrimitiveProcessor::ProcessedIndexBufferType::kGuestDMA: {
-      if (!index_memory_->RequestRange(result.guest_index_base, static_cast<uint32_t>(index_bytes))) {
+      if (index_bytes > UINT32_MAX ||
+          !index_memory_->RequestRange(result.guest_index_base,
+                                       static_cast<uint32_t>(index_bytes))) {
         REXGPU_ERROR("GLES: failed to validate guest index range 0x{:08X} ({} bytes)",
                      result.guest_index_base, index_bytes);
         clear_draw_cache();
         return false;
       }
       guest_index_staging.resize(index_bytes);
-      if (result.host_index_format == xenos::IndexFormat::kInt16) {
-        const auto* source =
-            memory_->TranslatePhysical<const uint16_t*>(result.guest_index_base);
+      if (index_type == GL_UNSIGNED_SHORT) {
+        const auto* source = memory_->TranslatePhysical<const uint16_t*>(result.guest_index_base);
         if (!source) {
           clear_draw_cache();
           return false;
@@ -599,8 +714,7 @@ bool GlesCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type, uint32_t in
           destination[i] = xenos::GpuSwap(source[i], result.host_shader_index_endian);
         }
       } else {
-        const auto* source =
-            memory_->TranslatePhysical<const uint32_t*>(result.guest_index_base);
+        const auto* source = memory_->TranslatePhysical<const uint32_t*>(result.guest_index_base);
         if (!source) {
           clear_draw_cache();
           return false;
@@ -639,7 +753,9 @@ bool GlesCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type, uint32_t in
   }
 
   glBindVertexArray(vertex_array_object_);
-  if (index_data) {
+  GLint previous_element_buffer = 0;
+  glGetIntegerv(GL_ELEMENT_ARRAY_BUFFER_BINDING, &previous_element_buffer);
+  if (indexed) {
     glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, index_buffer_object_);
     glBufferData(GL_ELEMENT_ARRAY_BUFFER, static_cast<GLsizeiptr>(index_bytes), index_data,
                  GL_STREAM_DRAW);
@@ -647,24 +763,39 @@ bool GlesCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type, uint32_t in
     glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, 0);
   }
 
+  const GLboolean restart_was_enabled = glIsEnabled(GL_PRIMITIVE_RESTART_FIXED_INDEX);
   if (result.host_primitive_reset_enabled) {
     glEnable(GL_PRIMITIVE_RESTART_FIXED_INDEX);
   } else {
     glDisable(GL_PRIMITIVE_RESTART_FIXED_INDEX);
   }
 
-  const GLenum gl_error = glGetError();
-  clear_draw_cache();
-  if (gl_error != GL_NO_ERROR) {
-    REXGPU_ERROR("GLES: failed to upload normalized Xenos indices (GL error 0x{:04X})",
-                 gl_error);
-    return false;
+  GLenum gl_error = glGetError();
+  if (gl_error == GL_NO_ERROR) {
+    if (indexed) {
+      glDrawElements(primitive_mode, static_cast<GLsizei>(result.host_draw_vertex_count),
+                     index_type, nullptr);
+    } else {
+      glDrawArrays(primitive_mode, 0, static_cast<GLsizei>(result.host_draw_vertex_count));
+    }
+    gl_error = glGetError();
   }
 
-  REXGPU_INFO("GLES: normalized Xenos draw (mode {}, {} vertices, {} index bytes); "
-              "submission awaits vertex-fetch and linked-program integration",
+  glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, static_cast<GLuint>(previous_element_buffer));
+  if (restart_was_enabled) {
+    glEnable(GL_PRIMITIVE_RESTART_FIXED_INDEX);
+  } else {
+    glDisable(GL_PRIMITIVE_RESTART_FIXED_INDEX);
+  }
+  clear_draw_cache();
+
+  if (gl_error != GL_NO_ERROR) {
+    REXGPU_ERROR("GLES: Xenos draw submission failed (GL error 0x{:04X})", gl_error);
+    return false;
+  }
+  REXGPU_INFO("GLES: submitted Xenos draw through IssueDraw (mode {}, {} vertices, {} index bytes)",
               uint32_t(primitive_mode), result.host_draw_vertex_count, index_bytes);
-  return false;
+  return true;
 }
 
 bool GlesCommandProcessor::IssueCopy() {
