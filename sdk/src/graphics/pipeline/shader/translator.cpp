@@ -70,6 +70,13 @@ void Shader::AnalyzeUcode(string::StringBuffer& ucode_disasm_buffer) {
       // kExec-ish and instruction and using its address as the upper bound.
       // This is what freedreno does.
       const ControlFlowInstruction& cf = cf_ab[j];
+      if (type() == xenos::ShaderType::kVertex &&
+          !IsControlFlowOpcodeExec(cf.opcode()) &&
+          cf.opcode() != ControlFlowOpcode::kNop &&
+          cf.opcode() != ControlFlowOpcode::kAlloc &&
+          cf.opcode() != ControlFlowOpcode::kMarkVsFetchDone) {
+        vertex_fetch_attributes_candidate_ = false;
+      }
       if (IsControlFlowOpcodeExec(cf.opcode())) {
         cf_pair_index_bound_ = std::min(cf_pair_index_bound_, cf.exec.address());
       }
@@ -353,8 +360,7 @@ void Shader::GatherExecInformation(const ParsedExecInstruction& instr,
                                    ucode::VertexFetchInstruction& previous_vfetch_full,
                                    uint32_t& unique_texture_bindings,
                                    string::StringBuffer& ucode_disasm_buffer) {
-  if (instr.type != ParsedExecInstruction::Type::kUnconditional &&
-      !has_vertex_fetch_instruction_) {
+  if (instr.type != ParsedExecInstruction::Type::kUnconditional) {
     vertex_fetch_attributes_candidate_ = false;
   }
   instr.Disassemble(&ucode_disasm_buffer);
