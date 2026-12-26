@@ -3,6 +3,7 @@
 #include <memory>
 #include <string>
 
+#include <rex/graphics/command_processor.h>
 #include <rex/graphics/graphics_system.h>
 
 namespace rex::graphics::gles {
@@ -10,7 +11,7 @@ namespace rex::graphics::gles {
 class GlesGraphicsSystem final : public GraphicsSystem {
  public:
   GlesGraphicsSystem() = default;
-  ~GlesGraphicsSystem() override = default;
+  ~GlesGraphicsSystem() override;
 
   static bool IsAvailable() { return true; }
   std::string name() const override { return "OpenGL ES 3.2"; }

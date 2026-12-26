@@ -6,6 +6,8 @@
 
 namespace rex::graphics::gles {
 
+GlesGraphicsSystem::~GlesGraphicsSystem() = default;
+
 void GlesGraphicsSystem::CreateProvider(bool with_presentation) {
   provider_ = ui::gles::GlesEglProvider::Create(with_presentation);
   if (!provider_) {
