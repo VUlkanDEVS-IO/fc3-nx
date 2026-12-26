@@ -21,12 +21,12 @@ rexgpu_xenos_vertex_fetch_fixture_test(const char* fixture_path) {
   }
   std::vector<uint8_t> bytes((std::istreambuf_iterator<char>(file)),
                              std::istreambuf_iterator<char>());
-  if (bytes.size() != 6 * sizeof(uint32_t)) {
-    std::fprintf(stderr, "fixture must contain exactly six Xenos dwords, got %zu bytes\n",
+  if (bytes.size() != 9 * sizeof(uint32_t)) {
+    std::fprintf(stderr, "fixture must contain exactly nine Xenos dwords, got %zu bytes\n",
                  bytes.size());
     return 12;
   }
-  std::vector<uint32_t> words(6);
+  std::vector<uint32_t> words(9);
   for (size_t i = 0; i < words.size(); ++i) {
     const uint8_t* p = bytes.data() + i * 4;
     words[i] = uint32_t(p[0]) | (uint32_t(p[1]) << 8) |
@@ -44,29 +44,36 @@ rexgpu_xenos_vertex_fetch_fixture_test(const char* fixture_path) {
     return 13;
   }
   const auto& bindings = shader.vertex_bindings();
-  if (bindings.size() != 1 || bindings[0].attributes.size() != 1) {
+  if (bindings.size() != 1 || bindings[0].attributes.size() != 2) {
     std::fprintf(stderr, "expected one vertex binding with one attribute\n");
     return 14;
   }
-  const auto& fetch = bindings[0].attributes[0].fetch_instr;
-  const auto& index = fetch.operands[0];
-  if (fetch.instruction_index != 1 ||
-      fetch.result.storage_target != rex::graphics::InstructionStorageTarget::kRegister ||
-      fetch.result.storage_index != 1 ||
-      fetch.attributes.data_format != rex::graphics::xenos::VertexFormat::k_8_8_8_8 ||
-      fetch.attributes.stride != 4 || fetch.attributes.offset != 0 ||
+  const auto& full = bindings[0].attributes[0].fetch_instr;
+  const auto& mini = bindings[0].attributes[1].fetch_instr;
+  const auto& index = full.operands[0];
+  if (full.instruction_index != 1 || full.is_mini_fetch ||
+      full.result.storage_target != rex::graphics::InstructionStorageTarget::kRegister ||
+      full.result.storage_index != 1 ||
+      full.attributes.data_format != rex::graphics::xenos::VertexFormat::k_8_8_8_8 ||
+      full.attributes.stride != 4 || full.attributes.offset != 0 ||
       index.storage_source != rex::graphics::InstructionStorageSource::kRegister ||
       index.storage_index != 0 ||
       index.storage_addressing_mode !=
           rex::graphics::InstructionStorageAddressingMode::kAbsolute ||
       index.component_count != 1 ||
-      index.GetComponent(0) != rex::graphics::SwizzleSource::kX) {
-    std::fprintf(stderr, "parsed Xenos vfetch metadata did not match the fixture contract\n");
+      index.GetComponent(0) != rex::graphics::SwizzleSource::kX ||
+      mini.instruction_index != 2 || !mini.is_mini_fetch ||
+      mini.result.storage_index != 1 ||
+      mini.attributes.data_format != rex::graphics::xenos::VertexFormat::k_8_8_8_8 ||
+      mini.attributes.stride != 4 || mini.attributes.offset != 1 ||
+      mini.operands[0].storage_index != 0 ||
+      mini.operands[1].storage_index != 0) {
+    std::fprintf(stderr, "parsed Xenos vfetch_full/vfetch_mini metadata did not match fixture contract\\n");
     return 15;
   }
 
   std::fprintf(stdout,
-               "Xenos microcode fixture parsed: vfetch_full r1.xyzw, r0.x, vf0; "
-               "direct vertex-index lowering is supported\n");
+               "Xenos microcode fixture parsed: vfetch_full + vfetch_mini, direct r0.x; "
+               "two GLES float4 inputs are supported\\n");
   return 0;
 }
