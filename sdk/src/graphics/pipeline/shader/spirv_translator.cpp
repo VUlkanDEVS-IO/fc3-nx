@@ -117,6 +117,7 @@ void SpirvShaderTranslator::Reset() {
 
   uniform_float_constants_ = spv::NoResult;
 
+  input_vertex_fetch_attributes_.clear();
   input_vertex_index_ = spv::NoResult;
   input_primitive_id_ = spv::NoResult;
   input_tess_coord_ = spv::NoResult;
@@ -1676,6 +1677,32 @@ void SpirvShaderTranslator::StartVertexOrTessEvalShaderBeforeMain() {
                                                    type_int_, "gl_VertexIndex");
     builder_->addDecoration(input_vertex_index_, spv::DecorationBuiltIn, spv::BuiltInVertexIndex);
     main_interface_.push_back(input_vertex_index_);
+  }
+
+  if (IsSpirvVertexShader() &&
+      GetSpirvShaderModification().vertex.gles_vertex_fetch_attributes) {
+    const size_t instruction_count = current_shader().ucode_dword_count() / 3;
+    input_vertex_fetch_attributes_.assign(instruction_count, spv::NoResult);
+    uint32_t input_location = 0;
+    for (const auto& binding : current_shader().vertex_bindings()) {
+      for (const auto& attribute : binding.attributes) {
+        const auto& fetch = attribute.fetch_instr;
+        if (fetch.dword_index >= instruction_count ||
+            fetch.result.storage_target != InstructionStorageTarget::kRegister ||
+            fetch.result.storage_index >= 64 ||
+            input_vertex_fetch_attributes_[fetch.dword_index] != spv::NoResult) {
+          EmitTranslationError("invalid or duplicate Xenos vertex-fetch input metadata");
+          continue;
+        }
+        spv::Id input = builder_->createVariable(
+            spv::NoPrecision, spv::StorageClassInput, type_float4_,
+            fmt::format("xe_in_vertex_fetch_{}", input_location).c_str());
+        builder_->addDecoration(input, spv::DecorationLocation, int(input_location));
+        main_interface_.push_back(input);
+        input_vertex_fetch_attributes_[fetch.dword_index] = input;
+        ++input_location;
+      }
+    }
   }
 
   uint32_t output_location = 0;
