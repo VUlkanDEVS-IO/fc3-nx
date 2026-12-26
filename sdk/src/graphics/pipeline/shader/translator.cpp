@@ -50,6 +50,10 @@ void Shader::AnalyzeUcode(string::StringBuffer& ucode_disasm_buffer) {
   if (is_ucode_analyzed_) {
     return;
   }
+  vertex_fetch_attributes_supported_ = false;
+  vertex_fetch_attributes_candidate_ = true;
+  vertex_fetch_index_register_valid_ = true;
+  has_vertex_fetch_instruction_ = false;
 
   // Control flow instructions come paired in blocks of 3 dwords and all are
   // listed at the top of the ucode.
@@ -310,6 +314,9 @@ void Shader::AnalyzeUcode(string::StringBuffer& ucode_disasm_buffer) {
     }
   }
 
+  vertex_fetch_attributes_supported_ =
+      type() == xenos::ShaderType::kVertex && has_vertex_fetch_instruction_ &&
+      vertex_fetch_attributes_candidate_;
   is_ucode_analyzed_ = true;
 
   // An empty shader can be created internally by shader translators as a dummy,
@@ -342,6 +349,10 @@ void Shader::GatherExecInformation(const ParsedExecInstruction& instr,
                                    ucode::VertexFetchInstruction& previous_vfetch_full,
                                    uint32_t& unique_texture_bindings,
                                    string::StringBuffer& ucode_disasm_buffer) {
+  if (instr.type != ParsedExecInstruction::Type::kUnconditional &&
+      !has_vertex_fetch_instruction_) {
+    vertex_fetch_attributes_candidate_ = false;
+  }
   instr.Disassemble(&ucode_disasm_buffer);
   uint32_t sequence = instr.sequence;
   for (uint32_t instr_offset = instr.instruction_address;
@@ -355,7 +366,8 @@ void Shader::GatherExecInformation(const ParsedExecInstruction& instr,
     if (sequence & 0b01) {
       auto& op = *reinterpret_cast<const FetchInstruction*>(op_ptr);
       if (op.opcode() == FetchOpcode::kVertexFetch) {
-        GatherVertexFetchInformation(op.vertex_fetch(), previous_vfetch_full, ucode_disasm_buffer);
+        GatherVertexFetchInformation(op.vertex_fetch(), instr_offset, previous_vfetch_full,
+                                      ucode_disasm_buffer);
       } else {
         GatherTextureFetchInformation(op.texture_fetch(), unique_texture_bindings,
                                       ucode_disasm_buffer);
@@ -367,16 +379,31 @@ void Shader::GatherExecInformation(const ParsedExecInstruction& instr,
   }
 }
 
-void Shader::GatherVertexFetchInformation(const VertexFetchInstruction& op,
+void Shader::GatherVertexFetchInformation(const VertexFetchInstruction& op, uint32_t dword_index,
                                           VertexFetchInstruction& previous_vfetch_full,
                                           string::StringBuffer& ucode_disasm_buffer) {
   ParsedVertexFetchInstruction fetch_instr;
   if (ParseVertexFetchInstruction(op, previous_vfetch_full, fetch_instr)) {
     previous_vfetch_full = op;
   }
+  fetch_instr.dword_index = dword_index;
   fetch_instr.Disassemble(&ucode_disasm_buffer);
 
   GatherFetchResultInformation(fetch_instr.result);
+
+  if (fetch_instr.result.GetUsedResultComponents()) {
+    has_vertex_fetch_instruction_ = true;
+    const auto& index = fetch_instr.operands[0];
+    const bool direct_vertex_index =
+        index.storage_source == InstructionStorageSource::kRegister &&
+        index.storage_index == 0 &&
+        index.storage_addressing_mode == InstructionStorageAddressingMode::kAbsolute &&
+        !index.is_negated && !index.is_absolute_value && index.component_count == 1 &&
+        index.GetComponent(0) == SwizzleSource::kX;
+    if (!vertex_fetch_index_register_valid_ || !direct_vertex_index) {
+      vertex_fetch_attributes_candidate_ = false;
+    }
+  }
 
   // Mini-fetches inherit the operands from full fetches.
   if (!fetch_instr.is_mini_fetch) {
@@ -481,6 +508,19 @@ void Shader::GatherAluInstructionInformation(const AluInstruction& op, uint32_t 
 
   GatherAluResultInformation(instr.vector_and_constant_result, exec_cf_index);
   GatherAluResultInformation(instr.scalar_result, exec_cf_index);
+  auto writes_vertex_index_x = [](const InstructionResult& result) {
+    if (result.storage_target != InstructionStorageTarget::kRegister ||
+        !(result.GetUsedWriteMask() & 0b0001)) {
+      return false;
+    }
+    return result.storage_addressing_mode != InstructionStorageAddressingMode::kAbsolute ||
+           result.storage_index == 0;
+  };
+  if (type() == xenos::ShaderType::kVertex &&
+      (writes_vertex_index_x(instr.vector_and_constant_result) ||
+       writes_vertex_index_x(instr.scalar_result))) {
+    vertex_fetch_index_register_valid_ = false;
+  }
   for (size_t i = 0; i < instr.vector_operand_count; ++i) {
     GatherOperandInformation(instr.vector_operands[i]);
   }
@@ -895,6 +935,7 @@ void ShaderTranslator::TranslateExecInstructions(const ParsedExecInstruction& in
         if (ParseVertexFetchInstruction(vfetch_op, previous_vfetch_full_, vfetch_instr)) {
           previous_vfetch_full_ = vfetch_op;
         }
+        vfetch_instr.dword_index = instr_offset;
         ProcessVertexFetchInstruction(vfetch_instr);
       } else {
         ParsedTextureFetchInstruction tfetch_instr;
