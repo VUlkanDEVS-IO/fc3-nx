@@ -33,7 +33,7 @@ class SpirvShaderTranslator : public ShaderTranslator {
     // TODO(Triang3l): Change to 0xYYYYMMDD once it's out of the rapid
     // prototyping stage (easier to do small granular updates with an
     // incremental counter).
-    static constexpr uint32_t kVersion = 12;
+    static constexpr uint32_t kVersion = 13;
 
     enum class DepthStencilMode : uint32_t {
       kNoModifiers,
@@ -70,6 +70,8 @@ class SpirvShaderTranslator : public ShaderTranslator {
       Shader::HostVertexShaderType host_vertex_shader_type : Shader::kHostVertexShaderTypeBitCount;
       // For domain host vertex shader types only, xenos::TessellationMode.
       uint32_t tessellation_mode : 2;
+      // Replace Xenos shared-memory vertex fetches with explicit GLES inputs.
+      uint32_t gles_vertex_fetch_attributes : 1;
     } vertex;
     struct PixelShaderModification {
       // uint32_t 0.
@@ -897,6 +899,9 @@ class SpirvShaderTranslator : public ShaderTranslator {
   std::vector<TextureBinding> texture_bindings_;
   std::vector<SamplerBinding> sampler_bindings_;
 
+  // One float4 input per translated Xenos vertex-fetch instruction, indexed by
+  // the guest microcode dword address. Populated only in the opt-in GLES mode.
+  std::vector<spv::Id> input_vertex_fetch_attributes_;
   // VS as VS only - int, or VS as compute (kMemExportCompute) only - uint3.
   spv::Id input_vertex_index_;
   // VS as TES only - int.
