@@ -87,6 +87,10 @@ endif()
 
 if(REXGLUE_USE_VULKAN)
     list(APPEND REXGPU_XENOS_SOURCES ${REXGPU_XENOS_SPIRV_SOURCES} ${REXGPU_XENOS_VULKAN_SOURCES})
+elseif(REXGLUE_USE_GLES)
+    # Reuse the full Xenos microcode -> SPIR-V translator for the GLES backend.
+    # SPIRV-Cross then lowers that IR to GLSL ES 3.20 at runtime.
+    list(APPEND REXGPU_XENOS_SOURCES ${REXGPU_XENOS_SPIRV_SOURCES})
 endif()
 
 if(REXGLUE_USE_D3D12)
@@ -128,8 +132,23 @@ if(REXGLUE_USE_GLES)
     find_package(PkgConfig REQUIRED)
     pkg_check_modules(EGL REQUIRED IMPORTED_TARGET egl)
     pkg_check_modules(GLESV2 REQUIRED IMPORTED_TARGET glesv2)
+    pkg_check_modules(SPIRV_CROSS REQUIRED IMPORTED_TARGET spirv-cross-c)
+    find_package(Vulkan REQUIRED)
+    find_package(glslang CONFIG REQUIRED)
     target_compile_definitions(rexgpu-xenos PRIVATE REX_HAS_GLES=1)
-    target_link_libraries(rexgpu-xenos PRIVATE SDL3::SDL3 PkgConfig::EGL PkgConfig::GLESV2)
+    target_link_libraries(rexgpu-xenos PRIVATE
+        SDL3::SDL3
+        PkgConfig::EGL
+        PkgConfig::GLESV2
+        PkgConfig::SPIRV_CROSS
+        Vulkan::Headers
+        glslang::SPIRV
+        glslang
+        MachineIndependent
+        GenericCodeGen
+        OSDependent
+        OGLCompiler
+    )
 endif()
 
 rex_target_pch(rexgpu-xenos

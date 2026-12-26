@@ -1,13 +1,13 @@
 #pragma once
 
+#include <memory>
+#include <unordered_map>
+
 #include <rex/graphics/command_processor.h>
+#include <rex/graphics/pipeline/shader/spirv.h>
 
 namespace rex::graphics::gles {
 
-// First runtime integration slice: owns the worker-thread GLES context and
-// accepts the generic packet/register machinery from CommandProcessor.
-// Xenos shader execution, draw submission, copies and swaps remain explicitly
-// unsupported until their GLES implementations are connected.
 class GlesCommandProcessor final : public CommandProcessor {
  public:
   GlesCommandProcessor(GraphicsSystem* graphics_system, system::KernelState* kernel_state);
@@ -23,6 +23,12 @@ class GlesCommandProcessor final : public CommandProcessor {
   bool IssueDraw(xenos::PrimitiveType prim_type, uint32_t index_count,
                  IndexBufferInfo* index_buffer_info, bool major_mode_explicit) override;
   bool IssueCopy() override;
+
+ private:
+  // Xenos microcode is translated by the existing ReXGlue SPIR-V translator,
+  // then cross-compiled to GLSL ES 3.20 for the Mali GLES driver.
+  std::unordered_map<uint64_t, std::unique_ptr<SpirvShader>> shader_cache_;
+  std::unordered_map<const Shader*, uint32_t> gl_shader_objects_;
 };
 
 }  // namespace rex::graphics::gles
