@@ -6,6 +6,7 @@
 #include <cstring>
 #include <string>
 #include <utility>
+#include <unordered_set>
 #include <vector>
 
 #include <GLES3/gl32.h>
@@ -188,7 +189,8 @@ bool LinkGlesProgram(GLuint vertex_shader, GLuint pixel_shader, GLuint& program_
   return true;
 }
 
-bool ValidateGlesProgramInputs(GLuint program, std::string& reason) {
+bool ValidateGlesProgramInputs(GLuint program, const Shader& vertex_shader,
+                               std::string& reason) {
   GLint vertex_inputs = 0;
   GLint storage_blocks = 0;
   GLint uniform_blocks = 0;
@@ -197,12 +199,60 @@ bool ValidateGlesProgramInputs(GLuint program, std::string& reason) {
   glGetProgramInterfaceiv(program, GL_SHADER_STORAGE_BLOCK, GL_ACTIVE_RESOURCES, &storage_blocks);
   glGetProgramInterfaceiv(program, GL_UNIFORM_BLOCK, GL_ACTIVE_RESOURCES, &uniform_blocks);
   glGetProgramiv(program, GL_ACTIVE_UNIFORMS, &active_uniforms);
-  if (vertex_inputs != 0) {
-    reason = "translated vertex attributes are not yet mapped to Xenos fetch bindings";
+
+  // The upstream Xenos translator currently lowers vfetch_full/vfetch_mini to
+  // LoadUint32FromSharedMemory() operations. It does not automatically expose
+  // those results as GLES vertex attributes. Never accept an empty GL input
+  // interface as proof that a vertex shader's fetches have been supplied.
+  std::unordered_set<GLuint> expected_locations;
+  for (const auto& binding : vertex_shader.vertex_bindings()) {
+    for (const auto& attribute : binding.attributes) {
+      const auto& result = attribute.fetch_instr.result;
+      if (result.storage_target == InstructionStorageTarget::kRegister &&
+          result.GetUsedWriteMask() != 0) {
+        if (result.storage_index >= 16) {
+          reason = "Xenos vertex fetch register exceeds the GLES 3.x minimum attribute limit";
+          return false;
+        }
+        expected_locations.insert(result.storage_index);
+      }
+    }
+  }
+
+  if (!expected_locations.empty() && vertex_inputs == 0) {
+    reason = "Xenos vertex shader uses " + std::to_string(expected_locations.size()) +
+             " fetch-result register(s), but translated GLES exposes zero active vertex "
+             "attributes; vfetch is still lowered to shared-memory loads, so submitting "
+             "this draw would silently ignore its geometry";
     return false;
   }
+  if (expected_locations.empty() && vertex_inputs != 0) {
+    reason = "translated GLES vertex inputs have no matching Xenos fetch-result metadata";
+    return false;
+  }
+
+  std::unordered_set<GLuint> linked_locations;
+  for (GLint resource = 0; resource < vertex_inputs; ++resource) {
+    const GLenum properties[] = {GL_LOCATION, GL_ARRAY_SIZE};
+    GLint values[2] = {-1, 0};
+    glGetProgramResourceiv(program, GL_PROGRAM_INPUT, static_cast<GLuint>(resource), 2,
+                           properties, 2, nullptr, values);
+    if (values[0] < 0 || values[1] != 1 ||
+        !expected_locations.contains(static_cast<GLuint>(values[0]))) {
+      reason = "translated GLES input location/array does not match a scalar Xenos fetch-result "
+               "register mapping";
+      return false;
+    }
+    linked_locations.insert(static_cast<GLuint>(values[0]));
+  }
+  if (linked_locations.size() != expected_locations.size()) {
+    reason = "not every Xenos vertex fetch-result register is exposed as an active GLES input";
+    return false;
+  }
+
   if (storage_blocks != 0) {
-    reason = "shader-storage resources are not yet bound to guest memory; this also covers Mali-G31 vertex-SSBO limitations";
+    reason = "shader-storage resources are not yet bound to guest memory; Mali-G31 cannot "
+             "consume vertex-stage SSBO fetches";
     return false;
   }
   if (uniform_blocks != 0 || active_uniforms != 0) {
@@ -663,7 +713,7 @@ bool GlesCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type, uint32_t in
       return false;
     }
     std::string resource_error;
-    if (!ValidateGlesProgramInputs(program, resource_error)) {
+    if (!ValidateGlesProgramInputs(program, *active_vertex_shader_, resource_error)) {
       REXGPU_ERROR("GLES: linked Xenos program cannot be submitted yet: {}", resource_error);
       glDeleteProgram(program);
       clear_draw_cache();
