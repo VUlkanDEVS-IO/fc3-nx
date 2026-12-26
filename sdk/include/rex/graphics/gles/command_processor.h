@@ -33,6 +33,8 @@ class GlesCommandProcessor final : public CommandProcessor {
   // changes its dynamically addressable register window.
   std::unordered_map<uint64_t, std::unique_ptr<SpirvShader>> shader_cache_;
   std::unordered_map<const Shader*, std::unordered_map<uint64_t, uint32_t>> gl_shader_objects_;
+  // Linked GLES programs keyed by the compiled vertex/pixel shader object pair.
+  std::unordered_map<uint64_t, uint32_t> gl_programs_;
 
   // CPU-backed guest index tracking and the real Xenos primitive normalizer.
   // This is not exposed to GLES shaders as a shared-memory SSBO.
