@@ -59,6 +59,10 @@ if(REXGLUE_USE_VULKAN)
 endif()
 
 
+if(REXGLUE_USE_GLES)
+    list(APPEND REQUIRED_SUBMODULES spirv-headers spirv-tools glslang spirv-cross)
+endif()
+
 if(REXGLUE_ENABLE_TRACY)
     list(APPEND REQUIRED_SUBMODULES tracy)
 endif()
@@ -396,6 +400,10 @@ endif()
 #=============================================================================
 # Tracy Profiler (optional)
 #=============================================================================
+if(REXGLUE_USE_GLES)
+    list(APPEND REQUIRED_SUBMODULES spirv-headers spirv-tools glslang spirv-cross)
+endif()
+
 if(REXGLUE_ENABLE_TRACY)
     set(TRACY_ROOT ${CMAKE_CURRENT_SOURCE_DIR}/tracy)
     set(TRACY_PUBLIC_DIR ${TRACY_ROOT}/public)
