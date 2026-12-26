@@ -118,6 +118,20 @@ target_include_directories(rexgpu-xenos PRIVATE
 
 target_compile_options(rexgpu-xenos PRIVATE -Wno-unused-variable)
 
+if(REXGLUE_USE_GLES)
+    target_sources(rexgpu-xenos PRIVATE
+        gles/graphics_system.cpp
+        gles/command_processor.cpp
+        ${REXGLUE_ROOT}/../../../platform/r36s/gles/egl_provider.cpp)
+    target_include_directories(rexgpu-xenos PRIVATE
+        ${REXGLUE_ROOT}/../../../platform/r36s/gles)
+    find_package(PkgConfig REQUIRED)
+    pkg_check_modules(EGL REQUIRED IMPORTED_TARGET egl)
+    pkg_check_modules(GLESV2 REQUIRED IMPORTED_TARGET glesv2)
+    target_compile_definitions(rexgpu-xenos PRIVATE REX_HAS_GLES=1)
+    target_link_libraries(rexgpu-xenos PRIVATE SDL3::SDL3 PkgConfig::EGL PkgConfig::GLESV2)
+endif()
+
 rex_target_pch(rexgpu-xenos
     <mutex>
     <unordered_map>

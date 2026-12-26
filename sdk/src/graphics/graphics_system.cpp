@@ -134,6 +134,10 @@ X_STATUS GraphicsSystem::SetupGuestGpu(runtime::FunctionDispatcher* function_dis
   // Create command processor. This will spin up a thread to process all
   // incoming ringbuffer packets.
   command_processor_ = CreateCommandProcessor();
+  if (!command_processor_) {
+    REXGPU_ERROR("Unable to create command processor");
+    return X_STATUS_UNSUCCESSFUL;
+  }
   if (!command_processor_->Initialize()) {
     REXGPU_ERROR("Unable to initialize command processor");
     return X_STATUS_UNSUCCESSFUL;

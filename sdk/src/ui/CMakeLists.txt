@@ -109,6 +109,10 @@ endif()
 add_library(rexui OBJECT ${REXUI_SOURCES})
 add_library(rex::ui ALIAS rexui)
 
+if(REXGLUE_USE_GLES)
+    target_compile_definitions(rexui PRIVATE REXGLUE_USE_GLES=1)
+endif()
+
 rex_target_pch(rexui <rex/math.h>)
 
 target_include_directories(rexui PUBLIC

@@ -12,6 +12,7 @@
  */
 
 #include <rex/ui/window_sdl.h>
+#include <rex/ui/surface_sdl.h>
 
 #include <algorithm>
 #include <cmath>
@@ -144,6 +145,19 @@ bool WindowSDL::OpenImpl() {
   // SDL window coordinates are physical pixels on Windows and X11. Cocoa
   // uses logical points and applies the backing scale itself.
   SDL_WindowFlags flags = SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIGH_PIXEL_DENSITY | SDL_WINDOW_HIDDEN;
+#if defined(REXGLUE_USE_GLES) && REXGLUE_USE_GLES
+  // SDL_GL attributes are process-global and must be set before creating the
+  // first GL window. GLES builds are mutually selected at configure time; do
+  // not change flags for Vulkan/D3D12 builds.
+  if (!SDL_GL_SetAttribute(SDL_GL_CONTEXT_PROFILE_MASK, SDL_GL_CONTEXT_PROFILE_ES) ||
+      !SDL_GL_SetAttribute(SDL_GL_CONTEXT_MAJOR_VERSION, 3) ||
+      !SDL_GL_SetAttribute(SDL_GL_CONTEXT_MINOR_VERSION, 2) ||
+      !SDL_GL_SetAttribute(SDL_GL_DOUBLEBUFFER, 1)) {
+    REXLOG_ERROR("Unable to configure SDL OpenGL ES 3.2 attributes: {}", SDL_GetError());
+    return false;
+  }
+  flags |= SDL_WINDOW_OPENGL;
+#endif
 #if REX_PLATFORM_MAC
   int initial_width = int(GetDesiredLogicalWidth());
   int initial_height = int(GetDesiredLogicalHeight());
@@ -397,6 +411,11 @@ std::unique_ptr<Surface> WindowSDL::CreateSurfaceImpl(Surface::TypeFlags allowed
   if (!sdl_window_) {
     return nullptr;
   }
+#if defined(REXGLUE_USE_GLES) && REXGLUE_USE_GLES
+  if (allowed_types & Surface::kTypeFlag_SDLWindow) {
+    return std::make_unique<SDLWindowSurface>(sdl_window_);
+  }
+#endif
 #if REX_PLATFORM_WIN32
   SDL_PropertiesID props = SDL_GetWindowProperties(sdl_window_);
   if (allowed_types & Surface::kTypeFlag_Win32Hwnd) {
@@ -609,4 +628,19 @@ void WindowSDL::HandleMouseEvent(SDL_Event& event) {
   }
 }
 
+}  // namespace rex::ui
+
+namespace rex::ui {
+bool SDLWindowSurface::GetSizeImpl(uint32_t& width_out, uint32_t& height_out) const {
+  int width = 0;
+  int height = 0;
+  if (!window_ || !SDL_GetWindowSizeInPixels(window_, &width, &height) || width <= 0 || height <= 0) {
+    width_out = 0;
+    height_out = 0;
+    return false;
+  }
+  width_out = static_cast<uint32_t>(width);
+  height_out = static_cast<uint32_t>(height);
+  return true;
+}
 }  // namespace rex::ui

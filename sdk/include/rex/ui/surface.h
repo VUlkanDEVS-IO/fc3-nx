@@ -38,6 +38,8 @@ class Surface {
     kTypeIndex_CAMetalLayer,
     // Nintendo Switch — the libnx NWindow (VK_NN_vi_surface).
     kTypeIndex_ViNWindow,
+    // SDL window (OpenGL ES / EGL presentation). Kept last to preserve existing indices.
+    kTypeIndex_SDLWindow,
   };
   using TypeFlags = uint32_t;
   enum : TypeFlags {
@@ -47,6 +49,7 @@ class Surface {
     kTypeFlag_Win32Hwnd = TypeFlags(1) << kTypeIndex_Win32Hwnd,
     kTypeFlag_CAMetalLayer = TypeFlags(1) << kTypeIndex_CAMetalLayer,
     kTypeFlag_ViNWindow = TypeFlags(1) << kTypeIndex_ViNWindow,
+    kTypeFlag_SDLWindow = TypeFlags(1) << kTypeIndex_SDLWindow,
   };
 
   Surface(const Surface& surface) = delete;
