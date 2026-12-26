@@ -132,15 +132,22 @@ if(REXGLUE_USE_GLES)
     find_package(PkgConfig REQUIRED)
     pkg_check_modules(EGL REQUIRED IMPORTED_TARGET egl)
     pkg_check_modules(GLESV2 REQUIRED IMPORTED_TARGET glesv2)
-    pkg_check_modules(SPIRV_CROSS REQUIRED IMPORTED_TARGET spirv-cross-c)
+    # Use static SPIRV-Cross archives so the R36S plugin has no extra runtime dependency.
+    find_path(SPIRV_CROSS_INCLUDE_DIR NAMES spirv_cross_c.h PATH_SUFFIXES spirv_cross REQUIRED)
+    find_library(SPIRV_CROSS_C_LIBRARY NAMES spirv-cross-c REQUIRED)
+    find_library(SPIRV_CROSS_GLSL_LIBRARY NAMES spirv-cross-glsl REQUIRED)
+    find_library(SPIRV_CROSS_CORE_LIBRARY NAMES spirv-cross-core REQUIRED)
     find_package(Vulkan REQUIRED)
     find_package(glslang CONFIG REQUIRED)
+    target_include_directories(rexgpu-xenos PRIVATE ${SPIRV_CROSS_INCLUDE_DIR})
     target_compile_definitions(rexgpu-xenos PRIVATE REX_HAS_GLES=1)
     target_link_libraries(rexgpu-xenos PRIVATE
         SDL3::SDL3
         PkgConfig::EGL
         PkgConfig::GLESV2
-        PkgConfig::SPIRV_CROSS
+        ${SPIRV_CROSS_C_LIBRARY}
+        ${SPIRV_CROSS_GLSL_LIBRARY}
+        ${SPIRV_CROSS_CORE_LIBRARY}
         Vulkan::Headers
         glslang::SPIRV
         glslang
