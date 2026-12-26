@@ -5,12 +5,15 @@
 #include <cstdint>
 #include <cstring>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include <GLES3/gl32.h>
 #include <spirv_cross_c.h>
 
 #include <rex/graphics/gles/graphics_system.h>
+#include <rex/graphics/primitive_processor.h>
+#include <rex/graphics/shared_memory.h>
 #include <rex/graphics/pipeline/shader/spirv_translator.h>
 #include <rex/logging.h>
 #include <rex/string/buffer.h>
@@ -130,11 +133,184 @@ GLuint CompileGlesShader(xenos::ShaderType shader_type, const std::string& sourc
   return shader;
 }
 
+bool GetGlesPrimitiveMode(xenos::PrimitiveType primitive_type, GLenum& mode_out) {
+  switch (primitive_type) {
+    case xenos::PrimitiveType::kPointList:
+      mode_out = GL_POINTS;
+      return true;
+    case xenos::PrimitiveType::kLineList:
+      mode_out = GL_LINES;
+      return true;
+    case xenos::PrimitiveType::kLineStrip:
+      mode_out = GL_LINE_STRIP;
+      return true;
+    case xenos::PrimitiveType::kLineLoop:
+      mode_out = GL_LINE_LOOP;
+      return true;
+    case xenos::PrimitiveType::kTriangleList:
+      mode_out = GL_TRIANGLES;
+      return true;
+    case xenos::PrimitiveType::kTriangleStrip:
+      mode_out = GL_TRIANGLE_STRIP;
+      return true;
+    case xenos::PrimitiveType::kTriangleFan:
+      mode_out = GL_TRIANGLE_FAN;
+      return true;
+    default:
+      return false;
+  }
+}
+
 }  // namespace
+
+// This tracker is deliberately CPU-backed. PrimitiveProcessor uses SharedMemory
+// to validate and protect guest index ranges; the GLES backend reads those
+// ranges through memory::Memory and uploads normalized index data to an EBO.
+// It must not be bound as a shader SSBO or mistaken for the final GPU shared
+// memory implementation.
+class GlesIndexMemoryTracker final : public SharedMemory {
+ public:
+  explicit GlesIndexMemoryTracker(memory::Memory& memory) : SharedMemory(memory) {}
+  ~GlesIndexMemoryTracker() override { Shutdown(); }
+
+  bool Initialize() {
+    if (initialized_) {
+      return true;
+    }
+    InitializeCommon();
+    InitializeSparseHostGpuMemory(kBufferSizeLog2);
+    initialized_ = true;
+    return true;
+  }
+
+  void Shutdown() {
+    if (initialized_) {
+      ShutdownCommon();
+      initialized_ = false;
+    }
+  }
+
+ protected:
+  bool AllocateSparseHostGpuMemoryRange(uint32_t offset_allocations,
+                                        uint32_t length_allocations) override {
+    // No GL storage is allocated here. This class only supplies the CPU-side
+    // page validity/invalidation tracking needed by PrimitiveProcessor.
+    (void)offset_allocations;
+    (void)length_allocations;
+    return true;
+  }
+
+  bool UploadRanges(
+      const std::vector<std::pair<uint32_t, uint32_t>>& upload_page_ranges) override {
+    for (const auto& range : upload_page_ranges) {
+      MakeRangeValid(range.first << page_size_log2(), range.second << page_size_log2(), false);
+    }
+    return true;
+  }
+
+ private:
+  bool initialized_ = false;
+};
+
+class GlesPrimitiveProcessor final : public PrimitiveProcessor {
+ public:
+  GlesPrimitiveProcessor(const RegisterFile& register_file, memory::Memory& memory,
+                         SharedMemory& shared_memory)
+      : PrimitiveProcessor(register_file, memory, shared_memory) {}
+  ~GlesPrimitiveProcessor() override { Shutdown(); }
+
+  bool Initialize() {
+    if (initialized_) {
+      return true;
+    }
+    // GLES natively supports triangle fans and line loops. Quad lists are
+    // normalized by ReXGlue's Xenos primitive processor into triangle lists.
+    if (!InitializeCommon(true, true, true, false, false, false)) {
+      ShutdownCommon();
+      return false;
+    }
+    initialized_ = true;
+    return true;
+  }
+
+  void Shutdown() {
+    if (initialized_) {
+      ShutdownCommon();
+      initialized_ = false;
+    }
+    converted_buffers_.clear();
+    builtin_index_buffer_.clear();
+  }
+
+  void ClearCurrentDraw() {
+    ClearPerFrameCache();
+    converted_buffers_.clear();
+  }
+
+  bool GetConvertedBuffer(size_t handle, const void*& data_out, size_t& size_out) const {
+    if (handle >= converted_buffers_.size()) {
+      return false;
+    }
+    const auto& buffer = converted_buffers_[handle];
+    data_out = buffer.storage.data() + buffer.data_offset;
+    size_out = buffer.data_size;
+    return true;
+  }
+
+  bool GetBuiltinBuffer(size_t byte_offset, size_t size, const void*& data_out) const {
+    if (byte_offset > builtin_index_buffer_.size() ||
+        size > builtin_index_buffer_.size() - byte_offset) {
+      return false;
+    }
+    data_out = builtin_index_buffer_.data() + byte_offset;
+    return true;
+  }
+
+ protected:
+  bool InitializeBuiltinIndexBuffer(size_t size_bytes,
+                                    std::function<void(void*)> fill_callback) override {
+    builtin_index_buffer_.resize(size_bytes);
+    if (size_bytes) {
+      fill_callback(builtin_index_buffer_.data());
+    }
+    return true;
+  }
+
+  void* RequestHostConvertedIndexBufferForCurrentFrame(
+      xenos::IndexFormat format, uint32_t index_count, bool coalign_for_simd,
+      uint32_t coalignment_original_address, size_t& backend_handle_out) override {
+    const size_t index_size = format == xenos::IndexFormat::kInt16 ? sizeof(uint16_t)
+                                                                   : sizeof(uint32_t);
+    ConvertedBuffer buffer;
+    buffer.data_size = size_t(index_count) * index_size;
+    buffer.storage.resize(buffer.data_size + (coalign_for_simd ? XE_GPU_PRIMITIVE_PROCESSOR_SIMD_SIZE : 0));
+    if (coalign_for_simd) {
+      buffer.data_offset = static_cast<size_t>(
+          GetSimdCoalignmentOffset(buffer.storage.data(), coalignment_original_address));
+    }
+    converted_buffers_.push_back(std::move(buffer));
+    backend_handle_out = converted_buffers_.size() - 1;
+    auto& stored = converted_buffers_.back();
+    return stored.storage.data() + stored.data_offset;
+  }
+
+ private:
+  struct ConvertedBuffer {
+    std::vector<uint8_t> storage;
+    size_t data_offset = 0;
+    size_t data_size = 0;
+  };
+
+  bool initialized_ = false;
+  std::vector<uint8_t> builtin_index_buffer_;
+  std::vector<ConvertedBuffer> converted_buffers_;
+};
 
 GlesCommandProcessor::GlesCommandProcessor(GraphicsSystem* graphics_system,
                                            system::KernelState* kernel_state)
     : CommandProcessor(graphics_system, kernel_state) {}
+
+GlesCommandProcessor::~GlesCommandProcessor() = default;
 
 bool GlesCommandProcessor::SetupContext() {
   auto* provider = static_cast<ui::gles::GlesEglProvider*>(graphics_system_->provider());
@@ -146,14 +322,80 @@ bool GlesCommandProcessor::SetupContext() {
     REXGPU_ERROR("GLES: worker could not acquire the EGL context");
     return false;
   }
-  REXGPU_INFO("GLES: command worker acquired EGL context ({}; {})", provider->gl_version(),
-              provider->renderer());
+  if (!memory_ || !register_file_) {
+    REXGPU_ERROR("GLES: command worker has no guest memory or GPU register file");
+    provider->ClearCurrent();
+    return false;
+  }
+
+  index_memory_ = std::make_unique<GlesIndexMemoryTracker>(*memory_);
+  if (!index_memory_->Initialize()) {
+    REXGPU_ERROR("GLES: failed to initialize guest index memory tracking");
+    index_memory_.reset();
+    provider->ClearCurrent();
+    return false;
+  }
+
+  primitive_processor_ =
+      std::make_unique<GlesPrimitiveProcessor>(*register_file_, *memory_, *index_memory_);
+  if (!primitive_processor_->Initialize()) {
+    REXGPU_ERROR("GLES: failed to initialize Xenos primitive processing");
+    primitive_processor_.reset();
+    index_memory_->Shutdown();
+    index_memory_.reset();
+    provider->ClearCurrent();
+    return false;
+  }
+
+  glGenVertexArrays(1, &vertex_array_object_);
+  glGenBuffers(1, &index_buffer_object_);
+  if (!vertex_array_object_ || !index_buffer_object_) {
+    REXGPU_ERROR("GLES: failed to create the Xenos vertex-array/index staging objects");
+    if (index_buffer_object_) {
+      glDeleteBuffers(1, &index_buffer_object_);
+      index_buffer_object_ = 0;
+    }
+    if (vertex_array_object_) {
+      glDeleteVertexArrays(1, &vertex_array_object_);
+      vertex_array_object_ = 0;
+    }
+    primitive_processor_->Shutdown();
+    primitive_processor_.reset();
+    index_memory_->Shutdown();
+    index_memory_.reset();
+    provider->ClearCurrent();
+    return false;
+  }
+  glBindVertexArray(vertex_array_object_);
+
+  GLint64 max_storage_block_size = 0;
+  glGetInteger64v(GL_MAX_SHADER_STORAGE_BLOCK_SIZE, &max_storage_block_size);
+  REXGPU_INFO("GLES: command worker acquired EGL context ({}; {}), max SSBO {} bytes",
+              provider->gl_version(), provider->renderer(),
+              static_cast<uint64_t>(std::max<GLint64>(max_storage_block_size, 0)));
   return true;
 }
 
 void GlesCommandProcessor::ShutdownContext() {
   // GL objects are owned by the command worker and must be destroyed while its
   // context is current. The CPU-side ucode cache contains no GL resources.
+  if (vertex_array_object_) {
+    glDeleteVertexArrays(1, &vertex_array_object_);
+    vertex_array_object_ = 0;
+  }
+  if (index_buffer_object_) {
+    glDeleteBuffers(1, &index_buffer_object_);
+    index_buffer_object_ = 0;
+  }
+  if (primitive_processor_) {
+    primitive_processor_->Shutdown();
+    primitive_processor_.reset();
+  }
+  if (index_memory_) {
+    index_memory_->Shutdown();
+    index_memory_.reset();
+  }
+
   for (const auto& shader_entry : gl_shader_objects_) {
     for (const auto& variant_entry : shader_entry.second) {
       if (variant_entry.second) {
@@ -259,7 +501,7 @@ Shader* GlesCommandProcessor::LoadShader(xenos::ShaderType shader_type, uint32_t
   auto& shader_variants = gl_shader_objects_[shader];
   if (shader_variants.find(modification) == shader_variants.end()) {
     std::string glsl;
-    if (!translation || !CrossCompileToGles(translation->translated_binary(), glsl)) {
+    if (!CrossCompileToGles(translation->translated_binary(), glsl)) {
       REXGPU_ERROR("GLES: SPIR-V cross-compilation failed for guest shader 0x{:08X}",
                    guest_address);
       return nullptr;
@@ -287,9 +529,141 @@ bool GlesCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type, uint32_t in
   (void)index_count;
   (void)index_buffer_info;
   (void)major_mode_explicit;
-  REXGPU_ERROR("GLES: Xenos shaders can now be translated and compiled, but the GLES draw path "
-               "still requires vertex-fetch binding, index upload, render targets and pipeline "
-               "state");
+  (void)prim_type;
+  (void)index_count;
+  (void)index_buffer_info;
+  (void)major_mode_explicit;
+  if (!primitive_processor_ || !index_memory_ || !memory_) {
+    REXGPU_ERROR("GLES: Xenos primitive processor is not initialized");
+    return false;
+  }
+
+  PrimitiveProcessor::ProcessingResult result{};
+  if (!primitive_processor_->Process(result)) {
+    primitive_processor_->ClearCurrentDraw();
+    REXGPU_ERROR("GLES: Xenos primitive/index normalization failed");
+    return false;
+  }
+
+  auto clear_draw_cache = [this]() { primitive_processor_->ClearCurrentDraw(); };
+  if (result.host_vertex_shader_type != Shader::HostVertexShaderType::kVertex) {
+    REXGPU_ERROR("GLES: primitive requires an unimplemented Xenos vertex-shader variant {}",
+                 uint32_t(result.host_vertex_shader_type));
+    clear_draw_cache();
+    return false;
+  }
+
+  GLenum primitive_mode = 0;
+  if (!GetGlesPrimitiveMode(result.host_primitive_type, primitive_mode)) {
+    REXGPU_ERROR("GLES: unsupported normalized Xenos primitive type {}",
+                 uint32_t(result.host_primitive_type));
+    clear_draw_cache();
+    return false;
+  }
+
+  if (!result.host_draw_vertex_count) {
+    clear_draw_cache();
+    return true;
+  }
+
+  size_t index_bytes = 0;
+  if (result.index_buffer_type != PrimitiveProcessor::ProcessedIndexBufferType::kNone) {
+    const size_t index_size = result.host_index_format == xenos::IndexFormat::kInt16
+                                  ? sizeof(uint16_t)
+                                  : sizeof(uint32_t);
+    index_bytes = size_t(result.host_draw_vertex_count) * index_size;
+  }
+  const void* index_data = nullptr;
+  std::vector<uint8_t> guest_index_staging;
+
+  switch (result.index_buffer_type) {
+    case PrimitiveProcessor::ProcessedIndexBufferType::kNone:
+      break;
+    case PrimitiveProcessor::ProcessedIndexBufferType::kGuestDMA: {
+      if (!index_memory_->RequestRange(result.guest_index_base, static_cast<uint32_t>(index_bytes))) {
+        REXGPU_ERROR("GLES: failed to validate guest index range 0x{:08X} ({} bytes)",
+                     result.guest_index_base, index_bytes);
+        clear_draw_cache();
+        return false;
+      }
+      guest_index_staging.resize(index_bytes);
+      if (result.host_index_format == xenos::IndexFormat::kInt16) {
+        const auto* source =
+            memory_->TranslatePhysical<const uint16_t*>(result.guest_index_base);
+        if (!source) {
+          clear_draw_cache();
+          return false;
+        }
+        auto* destination = reinterpret_cast<uint16_t*>(guest_index_staging.data());
+        for (uint32_t i = 0; i < result.host_draw_vertex_count; ++i) {
+          destination[i] = xenos::GpuSwap(source[i], result.host_shader_index_endian);
+        }
+      } else {
+        const auto* source =
+            memory_->TranslatePhysical<const uint32_t*>(result.guest_index_base);
+        if (!source) {
+          clear_draw_cache();
+          return false;
+        }
+        auto* destination = reinterpret_cast<uint32_t*>(guest_index_staging.data());
+        for (uint32_t i = 0; i < result.host_draw_vertex_count; ++i) {
+          destination[i] = xenos::GpuSwap(source[i], result.host_shader_index_endian);
+        }
+      }
+      index_data = guest_index_staging.data();
+      break;
+    }
+    case PrimitiveProcessor::ProcessedIndexBufferType::kHostConverted: {
+      size_t converted_bytes = 0;
+      if (!primitive_processor_->GetConvertedBuffer(result.host_index_buffer_handle, index_data,
+                                                      converted_bytes) ||
+          converted_bytes != index_bytes) {
+        REXGPU_ERROR("GLES: converted Xenos index buffer handle or size is invalid");
+        clear_draw_cache();
+        return false;
+      }
+      break;
+    }
+    case PrimitiveProcessor::ProcessedIndexBufferType::kHostBuiltinForAuto:
+      if (!primitive_processor_->GetBuiltinBuffer(result.host_index_buffer_handle, index_bytes,
+                                                   index_data)) {
+        REXGPU_ERROR("GLES: built-in Xenos index buffer range is invalid");
+        clear_draw_cache();
+        return false;
+      }
+      break;
+    case PrimitiveProcessor::ProcessedIndexBufferType::kHostBuiltinForDMA:
+      REXGPU_ERROR("GLES: shader-side DMA index indirection is not implemented yet");
+      clear_draw_cache();
+      return false;
+  }
+
+  glBindVertexArray(vertex_array_object_);
+  if (index_data) {
+    glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, index_buffer_object_);
+    glBufferData(GL_ELEMENT_ARRAY_BUFFER, static_cast<GLsizeiptr>(index_bytes), index_data,
+                 GL_STREAM_DRAW);
+  } else {
+    glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, 0);
+  }
+
+  if (result.host_primitive_reset_enabled) {
+    glEnable(GL_PRIMITIVE_RESTART_FIXED_INDEX);
+  } else {
+    glDisable(GL_PRIMITIVE_RESTART_FIXED_INDEX);
+  }
+
+  const GLenum gl_error = glGetError();
+  clear_draw_cache();
+  if (gl_error != GL_NO_ERROR) {
+    REXGPU_ERROR("GLES: failed to upload normalized Xenos indices (GL error 0x{:04X})",
+                 gl_error);
+    return false;
+  }
+
+  REXGPU_INFO("GLES: normalized Xenos draw (mode {}, {} vertices, {} index bytes); "
+              "submission awaits vertex-fetch and linked-program integration",
+              uint32_t(primitive_mode), result.host_draw_vertex_count, index_bytes);
   return false;
 }
 

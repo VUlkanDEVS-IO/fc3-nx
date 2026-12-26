@@ -8,10 +8,13 @@
 
 namespace rex::graphics::gles {
 
+class GlesIndexMemoryTracker;
+class GlesPrimitiveProcessor;
+
 class GlesCommandProcessor final : public CommandProcessor {
  public:
   GlesCommandProcessor(GraphicsSystem* graphics_system, system::KernelState* kernel_state);
-  ~GlesCommandProcessor() override = default;
+  ~GlesCommandProcessor() override;
 
  protected:
   bool SetupContext() override;
@@ -30,6 +33,13 @@ class GlesCommandProcessor final : public CommandProcessor {
   // changes its dynamically addressable register window.
   std::unordered_map<uint64_t, std::unique_ptr<SpirvShader>> shader_cache_;
   std::unordered_map<const Shader*, std::unordered_map<uint64_t, uint32_t>> gl_shader_objects_;
+
+  // CPU-backed guest index tracking and the real Xenos primitive normalizer.
+  // This is not exposed to GLES shaders as a shared-memory SSBO.
+  std::unique_ptr<GlesIndexMemoryTracker> index_memory_;
+  std::unique_ptr<GlesPrimitiveProcessor> primitive_processor_;
+  uint32_t index_buffer_object_ = 0;
+  uint32_t vertex_array_object_ = 0;
 };
 
 }  // namespace rex::graphics::gles
