@@ -120,6 +120,74 @@ endif()
 set(CMAKE_CXX_STANDARD 23)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
+
+# Detect both facilities independently. Some libraries may expose the
+# customization trait before implementing clock_cast itself.
+include(CheckCXXSourceCompiles)
+check_cxx_source_compiles([=[
+    #include <chrono>
+    struct rex_chrono_probe_clock {
+      using rep = long long;
+      using period = std::nano;
+      using duration = std::chrono::duration<rep, period>;
+      using time_point = std::chrono::time_point<rex_chrono_probe_clock>;
+      static constexpr bool is_steady = true;
+      static time_point now() noexcept { return {}; }
+    };
+    namespace std::chrono {
+      template <>
+      struct clock_time_conversion<steady_clock, rex_chrono_probe_clock> {
+        steady_clock::time_point operator()(
+            const time_point<rex_chrono_probe_clock>&) const {
+          return {};
+        }
+      };
+    }
+    int main() {
+      using conversion = std::chrono::clock_time_conversion<
+          std::chrono::steady_clock, rex_chrono_probe_clock>;
+      (void)sizeof(conversion);
+      return 0;
+    }
+]=] REXGLUE_HAS_STD_CHRONO_CLOCK_TIME_CONVERSION)
+
+check_cxx_source_compiles([=[
+    #include <chrono>
+    struct rex_chrono_probe_clock {
+      using rep = long long;
+      using period = std::nano;
+      using duration = std::chrono::duration<rep, period>;
+      using time_point = std::chrono::time_point<rex_chrono_probe_clock>;
+      static constexpr bool is_steady = true;
+      static time_point now() noexcept { return {}; }
+    };
+    namespace std::chrono {
+      template <>
+      struct clock_time_conversion<steady_clock, rex_chrono_probe_clock> {
+        steady_clock::time_point operator()(
+            const time_point<rex_chrono_probe_clock>&) const {
+          return {};
+        }
+      };
+    }
+    int main() {
+      const std::chrono::time_point<rex_chrono_probe_clock> tp{};
+      (void)std::chrono::clock_cast<std::chrono::steady_clock>(tp);
+      return 0;
+    }
+]=] REXGLUE_HAS_STD_CHRONO_CLOCK_CAST)
+
+if(NOT REXGLUE_HAS_STD_CHRONO_CLOCK_TIME_CONVERSION)
+    message(STATUS "Standard library lacks std::chrono::clock_time_conversion; providing its primary template")
+    add_compile_definitions(REXGLUE_CHRONO_TIME_CONVERSION_FALLBACK=1)
+endif()
+if(NOT REXGLUE_HAS_STD_CHRONO_CLOCK_CAST)
+    message(STATUS "Standard library lacks std::chrono::clock_cast; enabling ReXGlue direct-conversion fallback")
+    add_compile_definitions(REXGLUE_CHRONO_CLOCK_CAST_FALLBACK=1)
+endif()
+if(REXGLUE_HAS_STD_CHRONO_CLOCK_TIME_CONVERSION AND REXGLUE_HAS_STD_CHRONO_CLOCK_CAST)
+    message(STATUS "Standard library provides std::chrono::clock_time_conversion and clock_cast")
+endif()
 set(CMAKE_DEBUG_POSTFIX d)
 set(CMAKE_RELWITHDEBINFO_POSTFIX rd)
 

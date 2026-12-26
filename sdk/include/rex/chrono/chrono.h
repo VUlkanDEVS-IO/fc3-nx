@@ -116,13 +116,23 @@ using XSystemClock = detail::NtSystemClock<detail::Domain::Guest>;
 
 namespace std::chrono {
 
-#ifdef __APPLE__
-// Apple libc++ does not expose clock_time_conversion or clock_cast.
-template <class, class>
+// Some standard libraries (including the libc++ shipped with the current
+// Apple toolchain and libc++ 18) do not yet provide the C++20 clock-cast
+// customization point. Keep the compatibility layer limited to the direct
+// conversion path used by ReXGlue; the clock conversion specializations below
+// remain the single source of truth for Host/Guest and Steady/Host mappings.
+#if defined(REXGLUE_CHRONO_TIME_CONVERSION_FALLBACK)
+template <class DestClock, class SourceClock>
 struct clock_time_conversion {};
+#endif
 
+#if defined(REXGLUE_CHRONO_CLOCK_CAST_FALLBACK)
 template <class DestClock, class SourceClock, class Duration>
-auto clock_cast(const std::chrono::time_point<SourceClock, Duration>& t) {
+  requires requires(const std::chrono::time_point<SourceClock, Duration>& t) {
+    clock_time_conversion<DestClock, SourceClock>{}(t);
+  }
+inline auto clock_cast(
+    const std::chrono::time_point<SourceClock, Duration>& t) {
   return clock_time_conversion<DestClock, SourceClock>{}(t);
 }
 #endif
