@@ -126,7 +126,9 @@ if(REXGLUE_USE_GLES)
     target_sources(rexgpu-xenos PRIVATE
         gles/graphics_system.cpp
         gles/command_processor.cpp
-        ${REXGLUE_ROOT}/../../../platform/r36s/gles/egl_provider.cpp)
+        ${REXGLUE_ROOT}/../../../platform/r36s/gles/egl_provider.cpp
+        ${REXGLUE_ROOT}/../../../platform/r36s/gles/vertex_fetch.cpp
+        ${REXGLUE_ROOT}/../../../platform/r36s/gles/vertex_fetch_decode.cpp)
     target_include_directories(rexgpu-xenos PRIVATE
         ${REXGLUE_ROOT}/../../../platform/r36s/gles)
     find_package(PkgConfig REQUIRED)
