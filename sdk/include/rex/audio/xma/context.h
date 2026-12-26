@@ -39,6 +39,41 @@ struct AVPacket;
 
 namespace rex::audio {
 
+namespace detail {
+// Shared XMA guest memory requires lock-free 32-bit acquire/release atomics.
+inline uint32_t XmaAtomicLoadAcquire(uint32_t& word) {
+  static_assert(alignof(uint32_t) >= 4, 'XMA guest words require 4-byte alignment');
+#if defined(__cpp_lib_atomic_ref) && __cpp_lib_atomic_ref >= 201806L
+  static_assert(std::atomic_ref<uint32_t>::is_always_lock_free);
+  static_assert(std::atomic_ref<uint32_t>::required_alignment <= alignof(uint32_t));
+  return std::atomic_ref<uint32_t>(word).load(std::memory_order_acquire);
+#elif defined(__clang__) || defined(__GNUC__)
+  static_assert(__atomic_always_lock_free(sizeof(uint32_t), nullptr), "XMA requires lock-free 32-bit guest-memory atomics");
+  return __atomic_load_n(&word, __ATOMIC_ACQUIRE);
+#else
+#error "XMA requires std::atomic_ref or lock-free compiler atomic builtins"
+#endif
+}
+inline void XmaAtomicStoreRelaxed(uint32_t& word, uint32_t value) {
+#if defined(__cpp_lib_atomic_ref) && __cpp_lib_atomic_ref >= 201806L
+  std::atomic_ref<uint32_t>(word).store(value, std::memory_order_relaxed);
+#elif defined(__clang__) || defined(__GNUC__)
+  __atomic_store_n(&word, value, __ATOMIC_RELAXED);
+#else
+#error "XMA requires std::atomic_ref or lock-free compiler atomic builtins"
+#endif
+}
+inline void XmaAtomicStoreRelease(uint32_t& word, uint32_t value) {
+#if defined(__cpp_lib_atomic_ref) && __cpp_lib_atomic_ref >= 201806L
+  std::atomic_ref<uint32_t>(word).store(value, std::memory_order_release);
+#elif defined(__clang__) || defined(__GNUC__)
+  __atomic_store_n(&word, value, __ATOMIC_RELEASE);
+#else
+#error "XMA requires std::atomic_ref or lock-free compiler atomic builtins"
+#endif
+}
+}  // namespace detail
+
 // This is stored in guest space in big-endian order.
 // We load and swap the whole thing to splat here so that we can
 // use bitfields.
@@ -120,7 +155,7 @@ struct XMA_CONTEXT_DATA {
   // announces. Keep 32-bit words in BE and publish with release/acquire.
   static uint32_t LoadWord(const void* ptr, size_t index) {
     auto* words = const_cast<uint32_t*>(static_cast<const uint32_t*>(ptr));
-    return rex::byte_swap(std::atomic_ref<uint32_t>(words[index]).load(std::memory_order_acquire));
+    return rex::byte_swap(detail::XmaAtomicLoadAcquire(words[index]));
   }
 
   explicit XMA_CONTEXT_DATA(const void* ptr) {
@@ -131,18 +166,16 @@ struct XMA_CONTEXT_DATA {
   }
 
   void Store(void* ptr) {
-    static_assert(std::atomic_ref<uint32_t>::is_always_lock_free);
-    static_assert(std::atomic_ref<uint32_t>::required_alignment <= alignof(uint32_t));
     auto* dest = static_cast<uint32_t*>(ptr);
     const auto* words = reinterpret_cast<const uint32_t*>(this);
     // Publish addresses and offsets before the valid bits and the write index.
     // This is not an atomic snapshot of the 64 bytes: changing the configuration
     // still requires disabling/locking the context.
     for (size_t i = 2; i < sizeof(XMA_CONTEXT_DATA) / 4; ++i) {
-      std::atomic_ref<uint32_t>(dest[i]).store(rex::byte_swap(words[i]), std::memory_order_relaxed);
+      detail::XmaAtomicStoreRelaxed(dest[i], rex::byte_swap(words[i]));
     }
-    std::atomic_ref<uint32_t>(dest[1]).store(rex::byte_swap(words[1]), std::memory_order_release);
-    std::atomic_ref<uint32_t>(dest[0]).store(rex::byte_swap(words[0]), std::memory_order_release);
+    detail::XmaAtomicStoreRelease(dest[1], rex::byte_swap(words[1]));
+    detail::XmaAtomicStoreRelease(dest[0], rex::byte_swap(words[0]));
   }
 
   bool IsInputBufferValid(uint8_t buffer_index) const {
