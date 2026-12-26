@@ -93,3 +93,9 @@ license terms; SPIRV-Tools Apache-2.0; SPIRV-Headers MIT).
 Sonic Adventure 2 and Sonic the Hedgehog are trademarks of SEGA; the icon (`app/icon.jpg`) is SEGA's artwork. Nintendo
 Switch is a trademark of Nintendo. Xbox 360 and Xbox Live Arcade are trademarks of Microsoft. This project is not
 affiliated with or endorsed by any of them.
+
+## fast_float
+
+- Version: 8.3.3 (single-header distribution)
+- Source: https://github.com/fastfloat/fast_float
+- License: Apache-2.0 / MIT / Boost Software License 1.0 (see license text embedded in sdk/include/fast_float/fast_float.h).
