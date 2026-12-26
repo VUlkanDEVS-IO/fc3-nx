@@ -600,6 +600,15 @@ Shader* GlesCommandProcessor::LoadShader(xenos::ShaderType shader_type, uint32_t
     return nullptr;
   }
 
+  SpirvShaderTranslator::Features features(false);
+  features.full_draw_index_uint32 = true;
+  GLint64 max_storage_block_size = 0;
+  glGetInteger64v(GL_MAX_SHADER_STORAGE_BLOCK_SIZE, &max_storage_block_size);
+  if (max_storage_block_size > 0) {
+    features.max_storage_buffer_range = static_cast<uint32_t>(
+        std::min<GLint64>(max_storage_block_size, UINT32_MAX));
+  }
+  SpirvShaderTranslator translator(features, false, false, false);
   const uint64_t modification = GetGlesShaderModification(*shader, *register_file_);
   auto* translation = shader->GetOrCreateTranslation(modification);
   if (!translation ||
