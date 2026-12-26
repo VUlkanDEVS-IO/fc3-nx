@@ -13,7 +13,7 @@ inline fast_float::from_chars_result portable_float_from_chars(const char* first
                                                                 T& value) {
   static_assert(std::is_same_v<T, float> || std::is_same_v<T, double>);
   // Preserve std::from_chars' unchanged-output guarantee on every error.
-  T parsed = value;
+  T parsed{};
   auto result = fast_float::from_chars(first, last, parsed, fast_float::chars_format::general);
   if (result.ec == std::errc()) {
     value = parsed;
